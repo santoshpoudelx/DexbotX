@@ -120,6 +120,13 @@ describe('auto-role helpers', () => {
     expect(invalid.announce.embed).toEqual(defaults.announce.embed);
   });
 
+  it('enables the default Auto Roles embed without enabling announcements', () => {
+    const defaults = defaultAutoRoleConfig();
+
+    expect(defaults.announce.enabled).toBe(false);
+    expect(defaults.announce.embed.enabled).toBe(true);
+  });
+
   it('applies default embed text when title, description, or footer is blank', () => {
     const defaults = defaultAutoRoleConfig();
     const unconfigured = normalizeAutoRoleConfig({

@@ -15,9 +15,10 @@ import { ECONOMY_DEFAULTS, ROBBING_TOOL_MAX_AMOUNT } from './economy.constants';
 import type { EconomySettings } from './economy.schema';
 import { currentWeekKey, localDateString } from './economy-time';
 import { DateTime } from 'luxon';
+import { ECONOMY_MESSAGES } from '../default/messages';
 
 export class InsufficientCoinsError extends BadRequestException {
-  constructor(message = 'You do not have enough Dex.') {
+  constructor(message: string = ECONOMY_MESSAGES.purchase.insufficientDex) {
     super(message);
   }
 }
@@ -41,7 +42,7 @@ export class WalletService {
   }
 
   async addCoins(guildId: string, userId: string, amount: number, type = 'refund', note?: string, actorId?: string) {
-    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException('Coin amount must be a positive integer.');
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.invalidCoinAmount);
     return this.database.db.transaction(async (tx) => {
       await this.ensureWallet(tx, guildId, userId);
       await tx.update(economyWallets).set({
@@ -55,7 +56,7 @@ export class WalletService {
   }
 
   async removeCoins(guildId: string, userId: string, amount: number, floor = 0, type = 'purchase', note?: string, actorId?: string) {
-    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException('Coin amount must be a positive integer.');
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.invalidCoinAmount);
     return this.database.db.transaction(async (tx) => {
       await this.ensureWallet(tx, guildId, userId);
       const updated = await tx.update(economyWallets).set({
@@ -82,8 +83,8 @@ export class WalletService {
           eq(shopItems.enabled, true),
         )).for('update').limit(1);
       const item = items[0];
-      if (!item) throw new BadRequestException('That item is not available.');
-      if (item.stock !== null && item.stock <= 0) throw new BadRequestException('That item is out of stock.');
+      if (!item) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+      if (item.stock !== null && item.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
 
       await this.ensureWallet(tx, guildId, userId);
       const charged = await tx.update(economyWallets).set({
@@ -104,7 +105,7 @@ export class WalletService {
           eq(shopItems.itemId, itemId),
           gt(shopItems.stock, 0),
         )).returning({ id: shopItems.id });
-        if (!stocked[0]) throw new BadRequestException('That item is out of stock.');
+        if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
       }
 
       await tx.insert(economyTransactions).values({
@@ -134,8 +135,8 @@ export class WalletService {
           eq(shopItems.enabled, true),
         )).for('update').limit(1);
       const item = items[0];
-      if (!item) throw new BadRequestException('That item is not available.');
-      if (item.stock !== null && item.stock <= 0) throw new BadRequestException('That item is out of stock.');
+      if (!item) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+      if (item.stock !== null && item.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
 
       await this.ensureWallet(tx, guildId, userId);
       const charged = await tx.update(economyWallets).set({
@@ -147,7 +148,7 @@ export class WalletService {
         sql`${economyWallets.balance} >= ${item.price}`,
       )).returning();
       if (!charged[0]) {
-        throw new InsufficientCoinsError(`You do not have enough Dex to purchase ${item.name}.`);
+        throw new InsufficientCoinsError(ECONOMY_MESSAGES.purchase.insufficientDexRandom(item.name));
       }
 
       if (item.stock !== null) {
@@ -158,7 +159,7 @@ export class WalletService {
           eq(shopItems.itemId, itemId),
           gt(shopItems.stock, 0),
         )).returning({ id: shopItems.id });
-        if (!stocked[0]) throw new BadRequestException('That item is out of stock.');
+        if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
       }
 
       const reward = randomInt(1, 101);
@@ -187,9 +188,9 @@ export class WalletService {
   }
 
   async sendDex(guildId: string, senderId: string, receiverId: string, amount: number, now = new Date()) {
-    if (senderId === receiverId) throw new BadRequestException('You cannot send Dex to yourself.');
+    if (senderId === receiverId) throw new BadRequestException(ECONOMY_MESSAGES.transfer.cannotSendToSelf);
     if (!Number.isSafeInteger(amount) || amount <= 0) {
-      throw new BadRequestException('Amount must be a positive whole number.');
+      throw new BadRequestException(ECONOMY_MESSAGES.transfer.invalidAmount);
     }
     const orderedIds = [senderId, receiverId].sort();
     return this.database.db.transaction(async (tx) => {
@@ -211,7 +212,7 @@ export class WalletService {
       if (!senderUpdate[0]) {
         const sender = await this.getWallet(tx, guildId, senderId);
         throw new InsufficientCoinsError(
-          `You do not have enough Dex in your vault. Your current balance is ${sender?.balance ?? 0} Dex.`,
+          ECONOMY_MESSAGES.transfer.vaultBalance(sender?.balance ?? 0),
         );
       }
 
@@ -427,7 +428,7 @@ export class WalletService {
   }
 
   async transfer(guildId: string, fromUserId: string, toUserId: string, amount: number, floor = 0, type = 'gift') {
-    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException('Coin amount must be a positive integer.');
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.invalidCoinAmount);
     const ids = [fromUserId, toUserId].sort();
     return this.database.db.transaction(async (tx) => {
       await tx.select().from(economyWallets).where(
@@ -443,7 +444,7 @@ export class WalletService {
         eq(economyWallets.userId, fromUserId),
         sql`${economyWallets.balance} >= ${amount + floor}`,
       )).returning();
-      if (!sender[0]) throw new InsufficientCoinsError('The sender must keep the protection floor.');
+      if (!sender[0]) throw new InsufficientCoinsError(ECONOMY_MESSAGES.transfer.senderProtectionFloor);
       await tx.update(economyWallets).set({
         balance: sql`${economyWallets.balance} + ${amount}`,
         totalEarned: sql`${economyWallets.totalEarned} + ${amount}`,
@@ -497,15 +498,15 @@ export class WalletService {
       return { claimed: true, streakDay: nextStreak, amount, nextClaim: localDate };
     }).catch((error: unknown) => {
       if ((error as { code?: string }).code === '23505') {
-        throw new BadRequestException('You already claimed today.');
+        throw new BadRequestException(ECONOMY_MESSAGES.reward.alreadyClaimed);
       }
       throw error;
     });
   }
 
   async gift(guildId: string, senderId: string, receiverId: string, amount: number, settings: EconomySettings, eligible: boolean, now = new Date()) {
-    if (senderId === receiverId) throw new BadRequestException('You cannot gift Dex to yourself.');
-    if (!eligible) throw new BadRequestException('Both members must meet the economy eligibility rules.');
+    if (senderId === receiverId) throw new BadRequestException(ECONOMY_MESSAGES.transfer.selfGift);
+    if (!eligible) throw new BadRequestException(ECONOMY_MESSAGES.transfer.eligibility);
     const weekKey = currentWeekKey(settings.timezone, now);
     return this.database.db.transaction(async (tx) => {
       await this.ensureWallet(tx, guildId, senderId);
@@ -526,8 +527,8 @@ export class WalletService {
       }
       const senderSent = sender.weekKey === weekKey ? sender.weeklyGiftSent : 0;
       const receiverReceived = receiver.weekKey === weekKey ? receiver.weeklyGiftReceived : 0;
-      if (senderSent + amount > settings.weeklyGiftSendLimit) throw new BadRequestException('You reached the weekly gift send limit.');
-      if (receiverReceived + amount > settings.weeklyGiftReceiveLimit) throw new BadRequestException('This member reached the weekly gift receive limit.');
+      if (senderSent + amount > settings.weeklyGiftSendLimit) throw new BadRequestException(ECONOMY_MESSAGES.transfer.weeklySendLimit);
+      if (receiverReceived + amount > settings.weeklyGiftReceiveLimit) throw new BadRequestException(ECONOMY_MESSAGES.transfer.weeklyReceiveLimit);
       const senderUpdate = await tx.update(economyWallets).set({
         balance: sql`${economyWallets.balance} - ${amount}`,
         weeklyGiftSent: sql`${economyWallets.weeklyGiftSent} + ${amount}`,
@@ -538,7 +539,7 @@ export class WalletService {
         eq(economyWallets.userId, senderId),
         sql`${economyWallets.balance} >= ${amount + settings.protectionThreshold}`,
       )).returning();
-      if (!senderUpdate[0]) throw new InsufficientCoinsError('The sender must keep the protection floor.');
+      if (!senderUpdate[0]) throw new InsufficientCoinsError(ECONOMY_MESSAGES.transfer.senderProtectionFloor);
       await tx.update(economyWallets).set({
         balance: sql`${economyWallets.balance} + ${amount}`,
         totalEarned: sql`${economyWallets.totalEarned} + ${amount}`,

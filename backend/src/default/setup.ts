@@ -1,0 +1,71 @@
+export const SETUP_MESSAGES = {
+  serverOnly: '`/setup` can only be used inside a server.',
+  unauthorized: 'Only the server owner, an Administrator, or a member with Manage Server can configure DexBotX.',
+  panelTitle: (guildName: string) => `DexBotX Setup — ${guildName}`,
+  panelDescription: 'Configure DexBotX directly from Discord. Changes sync immediately with the web dashboard.',
+  panelDescriptionWithNotice: (notice: string) =>
+    `${notice}\n\nToggle features or update their channels and roles below. Changes sync immediately with the web dashboard.`,
+  welcomeField: (status: string) => `Welcome Messages — ${status}`,
+  goodbyeField: (status: string) => `Goodbye Messages — ${status}`,
+  economyField: (status: string) => `Economy — ${status}`,
+  autoRolesField: (status: string) => `Auto Roles — ${status}`,
+  enabledStatus: '🟢 Enabled',
+  disabledStatus: '🔴 Disabled',
+  channelLine: (channelId: string | null) => `Channel: ${channelId ? `<#${channelId}>` : 'Not set'}`,
+  cards: (imageEnabled: boolean, embedEnabled: boolean) =>
+    `Card: ${imageEnabled ? 'ON' : 'OFF'} · Embed: ${embedEnabled ? 'ON' : 'OFF'}`,
+  economyChannel: (channelId: string | null) =>
+    `Announcements: ${channelId ? `<#${channelId}>` : 'Auto-created / Not set'}`,
+  role: (roleId: string | null) => `Role: ${roleId ? `<@&${roleId}>` : 'Not set'}`,
+  expiredFooter: 'This setup panel has expired. Run /setup again to make more changes.',
+  activeFooter: 'Panel controls expire after 1 minute of inactivity.',
+  welcomeToggle: (enabled: boolean) => `${enabled ? 'Disable' : 'Enable'} Welcome`,
+  goodbyeToggle: (enabled: boolean) => `${enabled ? 'Disable' : 'Enable'} Goodbye`,
+  economyToggle: (enabled: boolean) => `${enabled ? 'Disable' : 'Enable'} Economy`,
+  autoRolesToggle: (enabled: boolean) => `${enabled ? 'Disable' : 'Enable'} Auto Roles`,
+  welcomeChannelButton: 'Change Welcome Channel',
+  goodbyeChannelButton: 'Change Goodbye Channel',
+  economyChannelButton: 'Change Economy Channel',
+  autoRoleButton: 'Change Auto Role',
+  loading: (label: string, dots: number) => `⏳ ${label}${'.'.repeat(dots)}`,
+  panelUpdateLoading: 'Please wait.',
+  disabledWelcomeGoodbye: (kind: string) => `🔴 Disabled **${kind}** (saved settings kept).`,
+  disabledEconomy: '🔴 Disabled **Economy** (saved data and channels kept).',
+  disabledAutoRoles: '🔴 Disabled **Auto Roles** (saved role kept).',
+  enabledEconomy: '🟢 **Economy** enabled. Its category and channels are ready.',
+  economyEnableFailed: (message: string) => `⚠️ Could not enable Economy: ${message}`,
+  enabledChannel: (kind: string, channelId: string) =>
+    `🟢 **${kind}** enabled and configured to post in <#${channelId}> (card ON, embed ON).`,
+  economyChannelSaved: (channelId: string) =>
+    `🟢 Economy announcements channel set to <#${channelId}>.`,
+  enabledAutoRoles: (roleId: string) =>
+    `🟢 **Auto Roles** enabled and configured to assign <@&${roleId}>.`,
+  loadingNotice: (label: string) => `⏳ ${label}. Please wait.`,
+  failed: (label: string) => `⚠️ ${label} failed. Please try again.`,
+  unknownAction: 'Unknown setup action.',
+  controlWrongServer: 'This setup control does not belong to this server.',
+  invalidChannelControl: 'Invalid channel selection control.',
+  chooseTextChannel: 'Please choose a standard text or announcement channel.',
+  cannotPost: (channelId: string, missing: string[]) =>
+    `DexBotX cannot post in <#${channelId}>. Missing permissions: **${missing.join(', ')}**.`,
+  unknownChannelFeature: 'Unknown channel selection feature.',
+  invalidRoleControl: 'Invalid role selection control.',
+  roleMissing: 'That role no longer exists in this server.',
+  missingManageRoles: 'DexBotX needs the **Manage Roles** permission before Auto Roles can be enabled.',
+  unsafeRole: (roleId: string, reason: string) =>
+    `Cannot use <@&${roleId}> for Auto Roles (${reason}). Choose a standard role positioned below DexBotX’s highest role.`,
+  channelLabel: (feature: 'welcome' | 'goodbye' | 'economy') =>
+    feature === 'economy' ? 'Economy announcements' : `${feature === 'welcome' ? 'Welcome' : 'Goodbye'} messages`,
+  channelSelectPlaceholder: (label: string) => `Select a text channel for ${label}`,
+  channelPromptTitle: (label: string) => `Choose channel for ${label}`,
+  channelPromptDescription: (label: string) =>
+    `Select a text channel where DexBotX should post **${label}**. The bot must have **View Channel**, **Send Messages**, and **Embed Links** there.`,
+  roleSelectPlaceholder: 'Select a role to assign to new members',
+  rolePromptTitle: 'Choose Auto Role',
+  rolePromptDescription: 'Select a role positioned below DexBotX’s highest role. Managed/bot roles, `@everyone`, and admin/moderation roles are rejected.',
+  permissionNames: {
+    viewChannel: 'View Channel',
+    sendMessages: 'Send Messages',
+    embedLinks: 'Embed Links',
+  },
+} as const;

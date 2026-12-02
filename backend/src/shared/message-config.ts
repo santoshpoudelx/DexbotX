@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_WELCOME_GOODBYE_MESSAGES } from '../default/messages';
 import { defaultAutoRoleConfig, type AutoRoleConfig } from './auto-roles';
 
 export const MESSAGE_KINDS = ['welcome', 'goodbye'] as const;
@@ -66,14 +67,11 @@ export function defaultMessageConfig(kind: MessageKind): MessageConfig {
     return {
       enabled: false,
       channelId: null,
-      content: 'Welcome to **{server}**, {user}! 🎉',
-      embed: { enabled: false, title: 'Welcome, {displayName}!', description: 'You are member **{memberCountOrdinal}** of {server}.', color: '#5b4bff', footer: 'Don\'t forget to check out the server channels and follow the rules.' },
+      content: DEFAULT_WELCOME_GOODBYE_MESSAGES.welcome.content,
+      embed: { enabled: true, ...DEFAULT_WELCOME_GOODBYE_MESSAGES.welcome.embed },
       image: {
         enabled: true,
-        style: 'midnight',
-        title: 'Welcome',
-        subtitle: 'You are member #{memberCount}',
-        accentColor: '#7c6cff',
+        ...DEFAULT_WELCOME_GOODBYE_MESSAGES.welcome.image,
         useServerBanner: false,
         avatarShape: 'circle',
         showMemberCount: true,
@@ -84,14 +82,11 @@ export function defaultMessageConfig(kind: MessageKind): MessageConfig {
   return {
     enabled: false,
     channelId: null,
-    content: '**{username}** just left **{server}**. Take care! 👋',
-    embed: { enabled: false, title: 'Goodbye, {displayName}', description: 'We are now **{memberCount}** members.', color: '#f97316', footer: 'Bye Bye 👋' },
+    content: DEFAULT_WELCOME_GOODBYE_MESSAGES.goodbye.content,
+    embed: { enabled: true, ...DEFAULT_WELCOME_GOODBYE_MESSAGES.goodbye.embed },
     image: {
       enabled: true,
-      style: 'sunset',
-      title: 'Goodbye',
-      subtitle: 'We will miss you',
-      accentColor: '#fb923c',
+      ...DEFAULT_WELCOME_GOODBYE_MESSAGES.goodbye.image,
       useServerBanner: false,
       avatarShape: 'circle',
       showMemberCount: true,

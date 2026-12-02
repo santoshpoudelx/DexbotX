@@ -5,7 +5,7 @@ This document describes the current economy behavior. The original project audit
 ## 0. What changed in v2
 
 - Full rules and guide channel text added (section 13), written in simple words.
-- Owners can enable the economy two ways: the dashboard toggle or the `/economy on` command. Both call the same setup service.
+- Owners can enable the economy from the dashboard, `/economy on`, or the `/setup` panel. All use the same setup service, which creates or repairs the economy category and channels automatically; `/economy off` and the panel disable button use the same disable service.
 - The default store is created automatically and remains available in Discord. The dashboard does not expose built-in item editing; it manages custom purchasable server roles.
 - Default cosmetic roles are created by the bot itself (no permissions, safe). Owners can still add their own role items by hand.
 - Robbing is available at any time and requires one Robbingusertool per successful robbery.
@@ -140,10 +140,10 @@ Default roles:
 - Always hidden: Shield, Daily Boost, Lockpick, Decoy and Bounty purchases, so nobody can tell who is protected or boosted.
 - The dashboard does not expose announcement-event tuning controls.
 
-### 5b. Robbing information
+### 5b. Economy announcement
 
-- One pinned message in economy-announcements explains that `/robuser` is available any time and that a Robbingusertool is required.
-- The bot edits the same message during setup/repair. The message ID remains stored in the legacy `countdownMessageId` column for compatibility.
+- One pinned economy announcement in economy-announcements shares server economy updates and basic `/robuser` information.
+- The bot edits the same message during setup/repair. Code names its ID `economyAnnouncementMessageId`; it remains stored in the legacy `countdown_message_id` column for database compatibility.
 
 ## 6. Channels (created by the bot)
 
@@ -290,7 +290,7 @@ Use the project's Drizzle schema and SQL migrations. All Dex amount columns are 
 
 - guildId (unique), enabled, paused
 - categoryId, rulesChannelId, commandsChannelId, leaderboardChannelId, storeChannelId, heistLogChannelId, announcementsChannelId
-- panelMessageId, storeMessageId, leaderboardMessageId, countdownMessageId, rulesMessageIds (list), rulesHash
+- panelMessageId, storeMessageId, leaderboardMessageId, economyAnnouncementMessageId (stored in the legacy `countdown_message_id` column), rulesMessageIds (list), rulesHash
 - defaultsSeeded (boolean)
 - all settings from section 11, including currencyName, economyName and timezone
 - heistAnnounceChannelId (null means use heist-log), pingVictim, announcement event toggles
@@ -441,7 +441,7 @@ What if I have a problem? Ask a staff member. They can see a full history of you
 
 ## 15. Edge Cases
 
-- Owner deletes a channel by hand: repair recreates only that channel and its message. IDs are updated.
+- Owner deletes an Economy category or channel by hand: setup validates saved IDs against Discord's current channel list, creates a missing category, and creates only missing required channels. Existing matching channels under the category are reused and renamed to their canonical names.
 - Bot role is moved below a shop role: purchase fails safely, Dex is refunded, dashboard warns.
 - Member leaves: kept in the database, hidden from steals and leaderboard, wallet restored if they return.
 - Server time zone changed by the owner: applies to date-based rewards/gift limits and future local date calculations.

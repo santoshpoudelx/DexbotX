@@ -22,6 +22,8 @@ Current implemented or exposed capabilities:
 - Server economy with daily rewards, wallets, shop items including RandomDex, gifts and uncapped vault transfers, anytime robberies requiring a consumable tool, a 200-Dex robbery cap and 50-Dex target floor, anonymous bounty announcements, role purchases and an economy dashboard.
 - Guild onboarding/invitation flow and automatic synchronization of guild metadata, channels, roles, and membership state.
 - Discord slash moderation commands: `/kick`, `/ban`, `/unban`, `/timeout`, and `/untimeout`, with permission guards, DM notices, Redis rate limiting, metrics, and audit logging.
+- Discord `/help` command with setup instructions and a summary of available bot features.
+- Discord `/setup` command for server managers to configure Welcome, Goodbye, Economy, and Auto Roles through an ephemeral interactive panel.
 - Discord OAuth dashboard login and guild-level access control.
 - A public Next.js site, dashboard, and admin console.
 - REST, Server-Sent Events, and native WebSockets for dashboard/API communication and live guild updates.
@@ -64,8 +66,8 @@ Planned or not implemented in the current code:
 
 ### Database, cache, storage, and deployment
 - PostgreSQL is the source of truth for guilds/settings/channels/roles/templates/audit/moderation data.
-- Redis stores encrypted sessions, caches, rate-limit counters, pub/sub channels, feature flags/stat counters, and BullMQ jobs.
-- `CACHE_REDIS_URL` is used by the API for the secondary Redis health check; bot shards and the worker do not open unused secondary-cache connections.
+- Redis stores server-side encrypted sessions, caches, rate-limit counters, pub/sub channels, feature flags/stat counters, and BullMQ jobs. Session reads can use short-lived in-process and dedicated cache Redis layers.
+- `UP_REDIS_URL` configures the optional dedicated cache Redis connection for API, bot shards, and workers, including session read-through caching. `CACHE_REDIS_URL` is its fallback and also configures the API's secondary Redis health check. Without either cache URL, processes use the primary `REDIS_URL` for cache operations without opening another connection.
 - Supabase Storage is optional for private custom card backgrounds.
 - Render is represented by `backend/render.yaml`; Dockerfiles exist for both packages.
 - Frontend production output is Next standalone; frontend is designed for Vercel and container hosts.
@@ -127,6 +129,8 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │   │   ├── 0010_remove_steal_windows.sql
 │   │   ├── 0011_robbing_tool_limits.sql # Robbery cap/floor and legacy default store update
 │   │   ├── 0012_store_catalog_copy.sql # Refresh exact legacy descriptions on default economy items
+│   │   ├── 0013_wallets_leaderboard_index.sql # Index active wallet rows for leaderboard queries
+│   │   ├── 0014_auto_role_embed_default.sql # Restore the Auto Roles JSON default with embeds enabled
 │   │   └── meta/                     # Drizzle migration journal and schema snapshots
 │   ├── scripts/register-commands.ts  # Discord slash-command registration
 │   ├── test/api.e2e-spec.ts          # Backend API end-to-end suite
@@ -139,10 +143,20 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │       ├── auth/                     # Discord OAuth, session, cookies
 │       ├── bot/                      # Discord client, shard manager, guild sync, moderation
 │       │   ├── commands/             # Slash command definitions and moderation guard
+│       │   ├── setup-command.service.ts # Interactive Discord feature setup panel
 │       │   └── guild-sync.service.spec.ts # Guild snapshot and reconciliation tests
 │       ├── common/                   # Global guard, decorators, DTO validation, error filter
 │       ├── core/                     # Config, feature flags, shared infrastructure module
 │       ├── db/                       # Drizzle database service, schema, migration/backfill scripts
+│       ├── default/                  # Categorized default Discord-facing bot copy
+│       │   ├── messages.ts           # Barrel exports for the copy categories
+│       │   ├── economy.ts            # Economy replies, embeds, announcements, and seeded item copy
+│       │   ├── moderation.ts         # Moderation replies, notices, and permission guidance
+│       │   ├── setup.ts              # Discord /setup panel copy
+│       │   ├── welcome-goodbye.ts    # Default member messages and card labels
+│       │   ├── auto-roles.ts         # Default Auto Roles announcement copy
+│       │   ├── onboarding.ts         # Guild onboarding embed copy
+│       │   └── bot.ts                # Shared bot presence and fallback copy
 │       ├── discord/                  # Discord REST, channel access, onboarding
 │       ├── guilds/                   # Guild API, access guard, sync events, invite
 │       │   ├── auto-roles.service.ts # Auto-role settings, cached channel status, role safety, test, activity
@@ -217,7 +231,7 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 - Registered gateway events include ready, guild create/update/delete, channel create/update/delete, role create/update/delete, member add/remove, Discord client/shard errors, disconnect/reconnect/resume.
 - Ready handling sets presence, writes heartbeats, synchronizes guilds once and every three hours.
 - Guild/member events publish sync state and Redis guild events; welcome/goodbye member events are sent to BullMQ.
-- Slash interactions are delegated to `ModerationService`; bot behavior is not loaded from a generic dynamic command directory beyond the exported list in `bot/commands/index.ts`.
+- Slash interactions are dispatched to the economy, setup, help, or moderation handlers; bot behavior is not loaded from a generic dynamic command directory beyond the exported list in `bot/commands/index.ts`.
 - Global/guild registration: `npm run commands:deploy` and `npm run commands:deploy -- --guild <guildId>` after compiling the registration script. The script uses Discord REST routes and `moderationCommands`.
 - All economy slash commands are restricted to the configured economy-commands channel once it exists; `/economy on` remains usable before economy setup has created that channel.
 - The economy category and all six channels are public and ordered `economy-announcements`, `economy-rules`, `leaderboard`, `economy-commands`, `store`, `heist-log`. Category-level @everyone permissions allow View Channel, Read Message History, Send Messages, Use Application Commands, and Add Reactions, with other channel permissions denied. `economy-commands` and `store` inherit these permissions; announcements, rules, leaderboard, and heist-log override them to allow only viewing and reading history. Re-running `/economy on` repairs category/channel overwrites and channel order. Slash-command handling remains restricted to `economy-commands`.
@@ -228,6 +242,7 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 - The Discord store is a categorized embed (Robbing, Protection, Daily & style, Server roles, More items) with grouped item buttons; it falls back to a select menu when buttons exceed Discord's five action rows or there are more than 20 items. Bounty target selection uses a user-select menu rather than fetching every guild member.
 - If Discord refuses edits to older Store or Rules messages, the bot creates a replacement, persists its message ID, and removes the superseded message instead of retrying the permanent 429.
 - After migrations, `/economy on` repairs the existing Discord store message, seeds a missing default Robbingusertool, disables retired default Rob More rows, and uses the updated premium catalog presentation.
+- `/setup` is available to members with Manage Server. Its ephemeral panel configures Welcome, Goodbye, Economy, and Auto Roles enablement plus supported channel/role selections; controls expire after one minute of inactivity.
 
 ### API endpoints
 
@@ -320,10 +335,10 @@ Drizzle ORM plus PostgreSQL. All schema tables use Drizzle and are enabled for R
 | `economy_transactions` | id, guild_id, user_id, type, amount, other_user_id, actor_id, note, timestamp | Economy ledger |
 | `economy_audit_log` | id, guild_id, actor_id, source, action, before, after, timestamp | Economy staff/config audit |
 
-The Drizzle SQL directory and journal contain 13 migrations, `0000`-`0012`. Migration 0007 is journaled at index 7, before Economy migration 0008. It sets the legacy `delaySeconds` JSONB default, adds `delay_seconds`, and permits `enqueue_failed`/`skipped_pending` outcomes; current code uses `delayMode`, records only the five outcomes in the current schema, and does not read `delay_seconds`. Because 0007 changes the default installed by 0006, keep its historical ordering and verify any deployed database has not already advanced past it before expecting it to run. Economy tables, including `economy_settings`, are created by `0008_economy.sql`; migrations `0009`-`0012` apply later Economy changes. Generate with `npm run db:generate`; apply compiled migrations with `npm run build` followed by `npm run db:migrate` against the intended database. Migration 0005 uses idempotent DDL for additive columns, the activity table/index, and its RLS policy; `IF NOT EXISTS` does not repair an existing object with the wrong definition. Migration 0006 changes only the `auto_roles` JSONB default.
+The Drizzle SQL directory and journal contain 15 migrations, `0000`-`0014`. Migration 0007 is journaled at index 7, before Economy migration 0008. It sets the legacy `delaySeconds` JSONB default, adds `delay_seconds`, and permits `enqueue_failed`/`skipped_pending` outcomes; current code uses `delayMode`, records only the five outcomes in the current schema, and does not read `delay_seconds`. Migration 0007 historically sets the Auto Roles embed default to false; migration `0014_auto_role_embed_default.sql` restores the current JSON default with the embed enabled. The announcement itself remains disabled by default, and migration 0014 changes only the column default, not existing guild settings. Economy tables, including `economy_settings`, are created by `0008_economy.sql`; migrations `0009`-`0012` apply later Economy changes. Migration `0013_wallets_leaderboard_index.sql` adds the composite index used by wallet leaderboard queries. Generate with `npm run db:generate`; apply compiled migrations with `npm run build` followed by `npm run db:migrate` against the intended database. Migration 0005 uses idempotent DDL for additive columns, the activity table/index, and its RLS policy; `IF NOT EXISTS` does not repair an existing object with the wrong definition. Migration 0006 changes only the `auto_roles` JSONB default.
 
 ### Auth, validation, guards, config, and middleware
-- Discord OAuth sessions are encrypted in Redis; session cookie name and settings are in `backend/src/auth/cookies.ts` and `session.service.ts`.
+- Discord OAuth sessions are stored server-side in Redis with encrypted access tokens and opaque random session IDs; session IDs are hashed for Redis keys. Session reads use a short-lived bounded in-process cache and optional Redis read-through cache, invalidated on logout/revocation. Cookie settings are in `backend/src/auth/cookies.ts` and `session.service.ts`.
 - `RequestGuard` loads session cookies, rejects cross-site state changes, applies Redis rate limits, and requires a session unless `@Public()`.
 - `GuildAccessGuard` authorizes the signed-in user for an installed guild.
 - `AdminGuard` verifies `session.userId` appears in `ADMIN_USER_IDS`.
@@ -422,6 +437,8 @@ Commands are guild-only and registered globally or per guild from `backend/scrip
 
 | Command | Description | Options | Permission | File |
 |---|---|---|---|---|
+| `/help` | Explain how to configure and use DexBotX | None | Any guild member | `backend/src/bot/commands/help.ts` |
+| `/setup` | Configure Welcome, Goodbye, Economy, and Auto Roles from an interactive panel | None | ManageGuild | `backend/src/bot/commands/setup.ts` |
 | `/kick` | Kick a member | `member` required; `reason` optional, max 400 | KickMembers | `backend/src/bot/commands/kick.ts` |
 | `/ban` | Ban a user | `user` required; `delete_messages` required choices 0/86400/604800; `reason` optional, max 400 | BanMembers | `backend/src/bot/commands/ban.ts` |
 | `/unban` | Unban a user ID | `user_id` required 17–20 digits; `reason` optional, max 400 | BanMembers | `backend/src/bot/commands/unban.ts` |
@@ -504,11 +521,12 @@ Command handling, rate limit (20 moderation actions per moderator per guild per 
 | `DATABASE_SSL` | Force PostgreSQL SSL | Optional; production default true | `true` |
 | `DATABASE_POOL_MAX` | PostgreSQL pool size | Optional; default 10 | `10` |
 | `REDIS_URL` | Redis connection URL | Required | `redis://host:6379` |
-| `CACHE_REDIS_URL` | Optional secondary Redis used for API dependency health checks | Optional; API only | `rediss://host:6379` |
+| `UP_REDIS_URL` | Optional dedicated Redis for cache/session read-through; falls back to `CACHE_REDIS_URL` | Optional | `rediss://host:6379` |
+| `CACHE_REDIS_URL` | Optional secondary Redis fallback for caching and API dependency health checks | Optional; API only for health checks | `rediss://host:6379` |
 | `DISCORD_CLIENT_ID` | Discord application snowflake | Required | `17-20 digit snowflake` |
 | `DISCORD_CLIENT_SECRET` | Discord OAuth secret | Required | Discord OAuth secret |
 | `DISCORD_BOT_TOKEN` | Bot token | Required | Discord bot token |
-| `DISCORD_SUPPORT_URL` | Public support invite | Optional | `https://discord.gg/example` |
+| `DISCORD_SUPPORT_URL` | Public support invite used in onboarding; can override the default | Optional | `https://discord.gg/7FRXMFfrTd` |
 | `ADMIN_USER_IDS` | Comma-separated Discord admin IDs | Optional; default none | `123...,456...` |
 | `SHARD_COUNT` | Discord shard count | Optional; default 1 | `1` |
 | `SESSION_ENCRYPTION_KEY` | 32-byte session key as 64 hex chars | Required | 64 hex characters |
@@ -536,7 +554,7 @@ Command handling, rate limit (20 moderation actions per moderator per guild per 
 | `NEXT_PUBLIC_WS_ORIGIN` | Browser WebSocket origin | Optional; derived from `BACKEND_URL` | `wss://api.example.com` |
 | `NEXT_PUBLIC_SITE_URL` | Public canonical site origin | Optional/default in Docker; set for deployment | `https://dexbotx.vercel.app` |
 | `NEXT_PUBLIC_GITHUB_URL` | Public GitHub profile | Optional | `https://github.com/example` |
-| `NEXT_PUBLIC_DISCORD_SUPPORT_URL` | Public support invite | Optional | `https://discord.gg/example` |
+| `NEXT_PUBLIC_DISCORD_SUPPORT_URL` | Public support invite | Optional; defaults to the current DexBotX support invite | `https://discord.gg/7FRXMFfrTd` |
 | `NEXT_PUBLIC_YOUTUBE_PROFILE_URL` | Optional YouTube sameAs profile | Optional | `https://youtube.com/@example` |
 | `NEXT_PUBLIC_X_PROFILE_URL` | Optional X sameAs profile | Optional | `https://x.com/example` |
 | `NEXT_PUBLIC_TWITCH_PROFILE_URL` | Optional Twitch sameAs profile | Optional | `https://twitch.tv/example` |
@@ -643,6 +661,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 - Use `@Public()` for unauthenticated routes and `@RateLimit(name, limit)` for custom endpoint limits.
 - `GuildAccessGuard` protects guild routes; `AdminGuard` protects admin routes.
 - Redis keys and pub/sub channels are constants/functions in nearby domain files (`guild-events.ts`, cache services).
+- Discord-facing default copy lives in `backend/src/default/`, organized by feature and re-exported through `default/messages.ts`. Keep API/dashboard validation text, logs, command metadata, and guild-customized saved templates in their existing domains. Updating a source default does not overwrite messages already saved in guild settings or existing economy item records.
 - Auto-role safety is centralized in `backend/src/shared/auto-roles.ts`, compares equal-position roles using Discord snowflake ordering, and is applied when saving and immediately before assignment.
 - If cached bot hierarchy is missing or predates the cached highest-role ID, `GuildSyncService.getBotStatus` refreshes it from Discord before role classification; a missing cache is not treated as a bot role at position zero.
 - Backend logs use Nest `Logger`/Pino. Add context and avoid logging cookies, tokens, or authorization headers.
@@ -656,6 +675,12 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 - Tests live beside backend source and in `frontend/src/**/*.spec.{ts,tsx}`. Vitest defaults to Node; UI component specs opt into jsdom with a file-level environment annotation.
 
 ## 12. How To Add Things
+
+### Adding or changing default bot copy
+1. Edit the matching category file in `backend/src/default/` and export new entries through `messages.ts`.
+2. Keep dynamic messages as typed functions in that category file, then use them from bot/services rather than adding new inline copy.
+3. Keep guild-editable Welcome/Goodbye and Auto Roles templates in their settings flow; source defaults apply to new or invalid/missing configurations and do not rewrite existing guild data.
+4. Update the focused service tests when behavior changes and run the relevant backend tests/typecheck.
 
 ### Adding a bot slash command
 1. Create `backend/src/bot/commands/<name>.ts` with a Discord.js `SlashCommandBuilder`.
@@ -715,7 +740,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 - Test artifacts/directories such as `frontend/test-results/` and `.next` may exist locally and should remain excluded from source tree understanding/build output.
 - The economy test harness provides an isolated `docker-compose.test.yml`; no general application orchestration file is present.
 - The backend E2E suite uses an embedded PostgreSQL instance and either spawns `redis-server` or connects to `DEXBOTX_E2E_REDIS_URL`; Docker Redis is the supported Windows fallback when the executable is unavailable.
-- The Drizzle journal now includes `0007_auto_roles_30_seconds.sql`; `drizzle/meta/` still has only the original snapshot, so inspect migration metadata before running `db:generate` to avoid regenerating historical schema changes.
+- The Drizzle journal includes historical migration `0007_auto_roles_30_seconds.sql` and the later `0014_auto_role_embed_default.sql` correction; `drizzle/meta/` still has only the original snapshot, so inspect migration metadata before running `db:generate` to avoid regenerating historical schema changes.
 - Auto Roles has helper, service, worker, API end-to-end, and focused dashboard component tests. API E2E covers successful test announcements and the 3/minute rate limit.
 - API E2E tests expect a clean Redis database. Use a fresh Docker container per run or clear the dedicated test container before reusing it.
 - No separate failed-deliveries table exists for Auto Roles; announcement failures are logged and do not undo role assignment.
@@ -724,6 +749,15 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 | Date | Change | Files/Sections updated |
 |---|---|---|
+| 2026-12-02 | Hardcoded the production dashboard URL in the `/help` response instead of deriving it from the local backend origin | `backend/src/default/bot.ts`; `backend/src/bot/bot.service.ts`; help command test |
+| 2026-12-02 | Added migration 0014 to restore the current Auto Roles embed-enabled database default while keeping announcements disabled by default | `backend/drizzle/0014_auto_role_embed_default.sql`; `backend/test/economy.e2e-spec.ts`; migration and changelog documentation |
+| 2026-12-02 | Set the provided Discord invite as the shared backend onboarding and frontend site support URL default | `backend/src/core/config.ts`; backend/frontend `.env.example`; `frontend/src/lib/site.ts`; configuration tests; environment variable documentation |
+| 2026-12-02 | Added a guild-only `/help` command with configuration and feature guidance | `backend/src/bot/commands/help.ts`; `backend/src/bot/commands/index.ts`; `backend/src/bot/bot.service.ts`; `backend/src/default/bot.ts`; bot command and lifecycle documentation |
+| 2026-12-02 | Renamed the default Economy announcement and its code-level message ID to economy-announcement terminology while retaining the legacy database column | `backend/src/default/economy.ts`; `backend/src/db/schema.ts`; Economy message/setup services and tests; `docs/economy/ECONOMY_DESIGN.md` |
+| 2026-12-02 | Formatted the Economy announcement with readable Discord sections and dynamically insert guild, currency, and robbery-limit details | `backend/src/default/economy.ts`; `backend/src/economy/economy-message.service.ts`; `backend/src/economy/economy-setup.service.ts`; related test |
+| 2026-12-02 | Shortened the Discord `/setup` panel inactivity timeout from five minutes to one minute and updated its footer copy | `backend/src/bot/setup-command.service.ts`; `backend/src/default/setup.ts`; Discord bot section |
+| 2026-12-02 | Centralized Discord-facing default copy into categorized backend files, including Economy, moderation, setup, welcome/goodbye, Auto Roles, onboarding, and bot fallback messages | `backend/src/default/`; bot, economy, shared, Discord, and render services; folder structure, conventions, and copy-maintenance guidance |
+| 2026-12-02 | Added interactive Discord `/setup`, session/cache improvements, rate-limit and cache coverage, a wallet leaderboard index, and synchronized API E2E cache-key/connection-budget fixtures | `backend/src/bot/commands/setup.ts`; `backend/src/bot/setup-command.service.ts`; `backend/src/auth/session.service.ts`; `backend/src/redis/`; `backend/drizzle/0013_wallets_leaderboard_index.sql`; `backend/test/api.e2e-spec.ts`; related tests; project guide |
 | 2026-11-21 | Initial creation of project guide | `.github/skills/dexbotx-project-guide/SKILL.md` |
 | 2026-11-21 | Added UI/UX and frontend skill references | `.github/skills/accessibility/SKILL.md`; `.github/skills/frontend-ui-engineering/SKILL.md`; `.github/skills/ui-skills-root/SKILL.md`; folder structure |
 | 2026-11-21 | Added Anthropic frontend-design skill | `.agents/skills/frontend-design/SKILL.md`; `.agents/skills/frontend-design/LICENSE.txt`; `.claude/skills/frontend-design`; `skills-lock.json`; folder structure |

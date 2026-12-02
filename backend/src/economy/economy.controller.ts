@@ -166,6 +166,17 @@ export class EconomyController {
     @Req() req: AuthedRequest,
     @Body(new ZodValidationPipe(shopItemSchema.partial())) body: Partial<z.infer<typeof shopItemSchema>>,
   ) {
+    if (body.roleId) {
+      const [roles, botMember] = await Promise.all([
+        this.discord.getGuildRoles(guildId),
+        this.discord.getGuildMember(guildId, this.botClientId()),
+      ]);
+      const role = roles.find((item) => item.id === body.roleId);
+      if (!role) throw new BadRequestException('Role not found.');
+      const highestBotRole = findHighestBotRole(roles, botMember.roles);
+      const reason = roleSafetyReason(role, guildId, highestBotRole?.position ?? -1, highestBotRole?.id ?? null);
+      if (reason) throw new BadRequestException(reason);
+    }
     await Promise.all([
       this.database.db.update(shopItems).set({
         ...(body.name !== undefined ? { name: body.name } : {}),

@@ -20,15 +20,21 @@ const channelDefs = [
   ['heistLogChannelId', 'heist-log'],
 ] as const;
 
-function createHarness(existing?: Record<string, unknown>, selectError?: Error) {
+function createHarness(
+  existing?: Record<string, unknown>,
+  selectError?: Error,
+  announcementChannel?: { name: string; type: number },
+  categoryDeleted = false,
+) {
   const channelIds = channelDefs.map((_, index) => `40000000000000000${index + 1}`);
+  const createdCategoryId = categoryDeleted ? '300000000000000099' : categoryId;
   let createdChannelIndex = 0;
-  const existingChannels = existing ? [
+  const existingChannels = existing && !categoryDeleted ? [
     { id: categoryId, type: 4, name: 'Dex Economy', parent_id: null },
     ...channelDefs.map(([, name], index) => ({
       id: channelIds[index],
-      type: 0,
-      name,
+      type: index === 0 ? announcementChannel?.type ?? 0 : 0,
+      name: index === 0 ? announcementChannel?.name ?? name : name,
       parent_id: categoryId,
       permission_overwrites: [{ id: guildId, type: 0, allow: '0', deny: String(PermissionFlagsBits.ViewChannel) }],
     })),
@@ -39,7 +45,7 @@ function createHarness(existing?: Record<string, unknown>, selectError?: Error) 
     getGuildMember: jest.fn().mockResolvedValue({ roles: [] }),
     getGuildChannels: jest.fn().mockResolvedValue(existingChannels),
     createGuildChannel: jest.fn(async (_id: string, body: Record<string, unknown>) => ({
-      id: body.type === 4 ? categoryId : channelIds[createdChannelIndex++],
+      id: body.type === 4 ? createdCategoryId : channelIds[createdChannelIndex++],
     })),
     editGuildChannel: jest.fn().mockResolvedValue({}),
     createRole: jest.fn().mockResolvedValue({ id: '500000000000000001' }),
@@ -84,15 +90,21 @@ function createHarness(existing?: Record<string, unknown>, selectError?: Error) 
       incr: jest.fn().mockResolvedValue(1),
       publish: jest.fn().mockResolvedValue(1),
     },
+    cache: {
+      del: jest.fn().mockResolvedValue(1),
+    },
   };
   const messages = {
     invalidateSettingsCache: jest.fn(),
     updateRules: jest.fn().mockResolvedValue(undefined),
     updateStore: jest.fn().mockResolvedValue(undefined),
     refreshLeaderboard: jest.fn().mockResolvedValue(undefined),
-    updateRobbingInfo: jest.fn().mockResolvedValue(undefined),
+    updateEconomyAnnouncement: jest.fn().mockResolvedValue(undefined),
   };
-  const windows = { reconcile: jest.fn().mockResolvedValue(undefined) };
+  const windows = {
+    reconcile: jest.fn().mockResolvedValue(undefined),
+    cancelScheduledJobs: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new EconomySetupService(
     database as unknown as DatabaseService,
     redis as unknown as RedisService,
@@ -100,7 +112,7 @@ function createHarness(existing?: Record<string, unknown>, selectError?: Error) 
     windows as unknown as EconomyWindowService,
     messages as unknown as EconomyMessageService,
   );
-  return { service, discord, channelIds, redis };
+  return { service, discord, channelIds, redis, messages };
 }
 
 describe('EconomySetupService channel permissions', () => {
@@ -124,6 +136,20 @@ describe('EconomySetupService channel permissions', () => {
         message: 'Economy setup failed. Verify database migrations are applied and try again.',
       });
     expect(redis.client.del).toHaveBeenCalledWith(`guild:${guildId}:economy-setup-lock`);
+  });
+
+  it('invalidates economy state where it is cached and publishes the change after disabling', async () => {
+    const { service, redis } = createHarness();
+
+    await service.disable(guildId, botId, 'command');
+
+    expect(redis.client.del).toHaveBeenCalledWith(`economy:state:${guildId}`, `economy:items:${guildId}`);
+    expect(redis.cache.del).toHaveBeenCalledWith(`economy:leaderboard:${guildId}`);
+    expect(redis.cache.del).not.toHaveBeenCalledWith(`economy:state:${guildId}`);
+    expect(redis.client.publish).toHaveBeenCalledWith(
+      `guild:${guildId}:events`,
+      expect.stringContaining('"kind":"economy"'),
+    );
   });
 
   it('creates channels in the requested order with explicit everyone permissions', async () => {
@@ -189,7 +215,7 @@ describe('EconomySetupService channel permissions', () => {
       panelMessageId: '700000000000000001',
       storeMessageId: '700000000000000002',
       leaderboardMessageId: '700000000000000003',
-      countdownMessageId: '700000000000000004',
+      economyAnnouncementMessageId: '700000000000000004',
       rulesMessageIds: ['700000000000000005'],
       ...Object.fromEntries(channelDefs.map(([field], index) => [field, `40000000000000000${index + 1}`])),
     };
@@ -231,5 +257,61 @@ describe('EconomySetupService channel permissions', () => {
       expect(BigInt(everyone.allow)).toBe(expectedAllow);
       expect(BigInt(everyone.deny)).toBe(PermissionsBitField.All & ~expectedAllow);
     }
+  });
+
+  it.each([
+    { name: 'announcement', type: 0 },
+    { name: 'announcements', type: 5 },
+  ])('reuses an existing announcements channel named $name and renames it canonically', async (announcementChannel) => {
+    const existing = {
+      guildId,
+      enabled: false,
+      paused: false,
+      config: defaultEconomySettings(),
+      categoryId,
+      defaultsSeeded: true,
+    };
+    const { service, discord, channelIds } = createHarness(existing, undefined, announcementChannel);
+
+    const result = await service.enable(guildId, 'Test server', botId, 'dashboard');
+
+    expect(result.ok).toBe(true);
+    expect(result.channels?.announcementsChannelId).toBe(channelIds[0]);
+    expect(discord.createGuildChannel).not.toHaveBeenCalled();
+    expect(discord.editGuildChannel).toHaveBeenCalledWith(
+      channelIds[0],
+      expect.objectContaining({ name: 'economy-announcements', parent_id: categoryId }),
+    );
+  });
+
+  it('creates a new category and channels when the saved category and channels were deleted', async () => {
+    const existing = {
+      guildId,
+      enabled: false,
+      paused: false,
+      config: defaultEconomySettings(),
+      categoryId,
+      defaultsSeeded: true,
+      ...Object.fromEntries(channelDefs.map(([field], index) => [field, `40000000000000000${index + 1}`])),
+    };
+    const { service, discord, messages } = createHarness(existing, undefined, undefined, true);
+
+    const result = await service.enable(guildId, 'Test server', botId, 'command');
+
+    expect(result.ok).toBe(true);
+    expect(discord.createGuildChannel).toHaveBeenCalledTimes(7);
+    expect(discord.editGuildChannel).not.toHaveBeenCalled();
+    const calls = discord.createGuildChannel.mock.calls as unknown as Array<[string, {
+      name?: string;
+      type?: number;
+      parent_id?: string;
+    }]>;
+    const createdCategory = calls.find(([, body]) => body.type === 4);
+    expect(createdCategory?.[1].name).toBe('Dex Economy');
+    const createdChannels = calls.filter(([, body]) => body.type === 0);
+    expect(createdChannels).toHaveLength(6);
+    expect(createdChannels.every(([, body]) => body.parent_id === '300000000000000099')).toBe(true);
+    expect(messages.invalidateSettingsCache.mock.invocationCallOrder[0])
+      .toBeLessThan(messages.refreshLeaderboard.mock.invocationCallOrder[0]);
   });
 });

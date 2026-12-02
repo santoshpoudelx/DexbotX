@@ -1,5 +1,6 @@
 import { BotService } from './bot.service';
 import { defaultAutoRoleConfig } from '../shared/auto-roles';
+import { moderationCommands } from './commands';
 import { Events, MessageFlags } from 'discord.js';
 
 function makeHarness() {
@@ -88,6 +89,8 @@ describe('BotService economy interaction acknowledgement', () => {
     deferReply: jest.Mock,
     onHandle: () => Promise<void> = async () => undefined,
     isUserSelectMenu = false,
+    commandName = 'reward',
+    reply: jest.Mock = jest.fn(),
   ) {
     const listeners = new Map<string, (...args: unknown[]) => void>();
     const client = {
@@ -101,7 +104,7 @@ describe('BotService economy interaction acknowledgement', () => {
       handleSelectMenu: jest.fn(onHandle),
     };
     const service = new BotService(
-      { discordBotToken: 'test-token' } as never,
+      { discordBotToken: 'test-token', webOrigin: 'https://dexbotx.example' } as never,
       {} as never,
       {} as never,
       {} as never,
@@ -121,7 +124,7 @@ describe('BotService economy interaction acknowledgement', () => {
 
     const interaction = {
       guild: { id: '100000000000000001' },
-      commandName: 'reward',
+      commandName,
       createdTimestamp: Date.now() - 50,
       deferred: false,
       replied: false,
@@ -132,6 +135,7 @@ describe('BotService economy interaction acknowledgement', () => {
       isModalSubmit: () => false,
       isAutocomplete: () => false,
       deferReply,
+      reply,
     };
     listeners.get(Events.InteractionCreate)?.(interaction);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -143,6 +147,7 @@ describe('BotService economy interaction acknowledgement', () => {
     const deferReply = jest.fn(async () => {
       order.push('defer');
     });
+
     const { economyCommands } = await dispatchEconomyCommand(deferReply, async () => {
       order.push('handle');
     });
@@ -150,6 +155,27 @@ describe('BotService economy interaction acknowledgement', () => {
     expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
     expect(order).toEqual(['defer', 'handle']);
     expect(economyCommands.handle).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers and replies to /help with setup and feature guidance', async () => {
+    expect(moderationCommands.some((command) => command.name === 'help')).toBe(true);
+
+    const reply = jest.fn();
+    const { economyCommands } = await dispatchEconomyCommand(
+      jest.fn(),
+      undefined,
+      false,
+      'help',
+      reply,
+    );
+
+    expect(reply).toHaveBeenCalledWith({
+      content: expect.stringContaining('https://dexbotx.vercel.app/'),
+      flags: MessageFlags.Ephemeral,
+    });
+    expect(reply.mock.calls[0][0].content).toContain('/setup');
+    expect(reply.mock.calls[0][0].content).toContain('Auto Roles');
+    expect(economyCommands.handle).not.toHaveBeenCalled();
   });
 
   it('logs expired interactions without dispatching command work', async () => {

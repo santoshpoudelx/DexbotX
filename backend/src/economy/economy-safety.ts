@@ -1,4 +1,5 @@
 import { type GuildMember, type Role } from 'discord.js';
+import { ECONOMY_MESSAGES } from '../default/messages';
 import { compareAutoRoleHierarchy } from '../shared/auto-roles';
 
 export interface EconomyRoleCandidate {
@@ -40,16 +41,16 @@ export function roleSafetyReason(
   botHighestRoleId?: string | null,
 ): string | null {
   if (role.id === guildId || role.name.toLowerCase() === '@everyone') {
-    return '@everyone cannot be sold.';
+    return ECONOMY_MESSAGES.roleSafety.everyone;
   }
   if (isBotOrManagedRole(role)) {
-    return 'Bot and managed integration roles cannot be sold.';
+    return ECONOMY_MESSAGES.roleSafety.managed;
   }
   const atOrAboveBot = botHighestRoleId
     ? compareAutoRoleHierarchy(role, { id: botHighestRoleId, position: botHighestPosition }) >= 0
     : role.position >= botHighestPosition;
   if (atOrAboveBot) {
-    return 'This role is at or above DexBotX’s highest role.';
+    return ECONOMY_MESSAGES.roleSafety.aboveBot;
   }
   return null;
 }

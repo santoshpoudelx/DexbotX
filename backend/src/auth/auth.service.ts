@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { APP_CONFIG, AppConfig } from '../core/config';
 import { StatsService } from '../admin/stats.service';
@@ -27,7 +28,7 @@ export class AuthService {
 
   async startLogin(returnTo: unknown): Promise<{ url: string; state: string }> {
     const state = randomToken(24);
-    await this.redis.client.set(`oauth:state:${state}`, safeReturnTo(returnTo), 'EX', STATE_TTL_SECONDS);
+    await this.redis.client.set(`auth:state:${state}`, safeReturnTo(returnTo), 'EX', STATE_TTL_SECONDS);
     const params = new URLSearchParams({
       client_id: this.config.discordClientId,
       redirect_uri: this.config.redirectUri,
@@ -44,11 +45,15 @@ export class AuthService {
     state: string,
     cookieState: string | undefined,
   ): Promise<{ sid: string; ttlSeconds: number; returnTo: string }> {
-    if (!cookieState || cookieState !== state) throw new UnauthorizedException('Login state mismatch');
-    const key = `oauth:state:${state}`;
-    const returnTo = await this.redis.client.get(key);
+    if (!cookieState) throw new UnauthorizedException('Login state mismatch');
+    const cookieBuf = Buffer.from(cookieState);
+    const stateBuf = Buffer.from(state);
+    if (cookieBuf.length !== stateBuf.length || !timingSafeEqual(cookieBuf, stateBuf)) {
+      throw new UnauthorizedException('Login state mismatch');
+    }
+    const key = `auth:state:${state}`;
+    const returnTo = await this.redis.client.getdel(key);
     if (!returnTo) throw new UnauthorizedException('Login expired');
-    await this.redis.client.del(key);
 
     const token = await this.discord.exchangeCode(code);
     const scopes = token.scope.split(' ');
@@ -71,7 +76,7 @@ export class AuthService {
     const session = await this.sessions.get(sid);
     await this.sessions.destroy(sid);
     if (session) {
-      await this.redis.client.del(`ug:${session.userId}`);
+      await this.redis.cacheDel(`discord:user-guilds:${session.userId}`, `ug:${session.userId}`);
       this.discord.revokeToken(this.sessions.accessToken(session)).catch(() => undefined);
     }
   }

@@ -21,3 +21,4 @@ local.testing.discord.*
 .DS_Store
 Thumbs.db
 *.yaml
+zdoc/

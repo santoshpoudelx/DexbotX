@@ -113,7 +113,10 @@ export const api = createApi({
 
     saveMessage: b.mutation<SavedMessage, { guildId: string; kind: MessageKind; config: MessageConfig }>({
       query: ({ guildId, kind, config }) => ({ url: `/guilds/${guildId}/messages/${kind}`, method: 'PUT', body: config }),
-      async onQueryStarted({ guildId, kind }, { dispatch, queryFulfilled }) {
+      async onQueryStarted({ guildId, kind, config }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
+          current.settings[kind] = config;
+        }));
         try {
           const { data: saved } = await queryFulfilled;
           dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
@@ -121,7 +124,7 @@ export const api = createApi({
             current.imageKeys[kind] = saved.imageKey;
           }));
         } catch {
-          // The mutation result reports save failures to its caller.
+          optimistic.undo();
         }
       },
     }),
@@ -152,14 +155,17 @@ export const api = createApi({
     }),
     saveAutoRoles: b.mutation<AutoRoleResponse, { guildId: string; config: AutoRoleConfig }>({
       query: ({ guildId, config }) => ({ url: `/guilds/${guildId}/auto-roles`, method: 'PUT', body: config }),
-      async onQueryStarted({ guildId }, { dispatch, queryFulfilled }) {
+      async onQueryStarted({ guildId, config }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
+          current.autoRoles.config = config;
+        }));
         try {
           const { data } = await queryFulfilled;
           dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
             current.autoRoles = data;
           }));
         } catch {
-          // The mutation result reports save failures to its caller.
+          optimistic.undo();
         }
       },
     }),
@@ -210,6 +216,16 @@ export const api = createApi({
     }),
     updateEconomySettings: b.mutation<{ settings: EconomySettings }, { guildId: string; settings: EconomySettings }>({
       query: ({ guildId, settings }) => ({ url: `/guilds/${guildId}/economy/settings`, method: 'PUT', body: settings }),
+      async onQueryStarted({ guildId, settings }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getEconomy', guildId, (draft) => {
+          draft.settings = settings;
+        }));
+        try {
+          await queryFulfilled;
+        } catch {
+          optimistic.undo();
+        }
+      },
       invalidatesTags: (_r, _e, { guildId }) => [{ type: 'Economy', id: guildId }],
     }),
     getEconomyItems: b.query<{ items: EconomyItem[] }, string>({

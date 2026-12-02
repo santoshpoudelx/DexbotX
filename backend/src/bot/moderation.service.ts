@@ -12,6 +12,7 @@ import { modActions } from '../db/schema';
 import { MetricsService } from '../metrics/metrics.service';
 import { RedisService } from '../redis/redis.service';
 import { moderationGuard, type ModerationAction } from './commands/moderation.guard';
+import { MODERATION_MESSAGES } from '../default/messages';
 
 const ACTIONS_PER_MINUTE = 20;
 
@@ -32,7 +33,7 @@ export class ModerationService {
     const guild = interaction.guild;
     const moderator = await this.fetchMember(guild, interaction.user.id);
     if (!moderator) {
-      await this.respond(interaction, 'I couldn’t verify your current server permissions.');
+      await this.respond(interaction, MODERATION_MESSAGES.verifyModerator);
       this.count(action, 'failed');
       return;
     }
@@ -42,14 +43,14 @@ export class ModerationService {
       : interaction.options.getUser(action === 'ban' ? 'user' : 'member', true);
     const targetId = action === 'unban' ? interaction.options.getString('user_id', true) : targetUser!.id;
     if (action === 'unban' && !/^\d{17,20}$/.test(targetId)) {
-      await this.respond(interaction, 'Enter a valid Discord user ID (17–20 digits).');
+      await this.respond(interaction, MODERATION_MESSAGES.invalidUserId);
       this.count(action, 'failed');
       return;
     }
 
     const targetMember = action === 'unban' ? null : await this.resolveTargetMember(interaction, guild, targetUser!);
     if (action !== 'ban' && action !== 'unban' && !targetMember) {
-      await this.respond(interaction, 'I couldn’t find that member in this server.');
+      await this.respond(interaction, MODERATION_MESSAGES.memberNotFound);
       this.count(action, 'failed');
       return;
     }
@@ -72,12 +73,12 @@ export class ModerationService {
 
     const rateLimit = await this.checkRateLimit(guild.id, moderator.id);
     if (rateLimit) {
-      await this.respond(interaction, `Slow down: try again in ${rateLimit}s`);
+      await this.respond(interaction, MODERATION_MESSAGES.rateLimited(rateLimit));
       this.count(action, 'failed');
       return;
     }
 
-    const userReason = interaction.options.getString('reason')?.trim() || 'No reason given';
+    const userReason = interaction.options.getString('reason')?.trim() || MODERATION_MESSAGES.noReason;
     const auditReason = `${moderator.user.tag} (${moderator.id}): ${userReason}`.slice(0, 512);
     const durationSeconds = action === 'timeout'
       ? Number(interaction.options.getString('duration', true))
@@ -131,7 +132,7 @@ export class ModerationService {
     } catch {
       this.logger.error(`Moderation ${action} succeeded but audit logging failed in guild ${guild.id}`);
       await interaction.editReply({
-        content: `${confirmation(action, targetUser, targetId)} (audit logging is temporarily unavailable)`,
+        content: MODERATION_MESSAGES.auditUnavailable(confirmation(action, targetUser, targetId)),
         allowedMentions: { parse: [] },
       });
       return;
@@ -176,10 +177,9 @@ export class ModerationService {
   }
 
   private async notifyTarget(user: User, guildName: string, action: ModerationAction, reason: string): Promise<void> {
-    const verb = action === 'kick' ? 'kicked from' : action === 'ban' ? 'banned from' : 'timed out in';
     try {
       await user.send({
-        content: `You were ${verb} ${guildName}. Reason: ${reason}`,
+        content: MODERATION_MESSAGES.dmNotice(MODERATION_MESSAGES.dmVerb(action), guildName, reason),
         allowedMentions: { parse: [] },
       });
     } catch {
@@ -219,22 +219,16 @@ function isGuildMember(value: unknown): value is GuildMember {
 
 function confirmation(action: ModerationAction, user: User | null, targetId: string): string {
   const tag = user?.tag ?? targetId;
-  switch (action) {
-    case 'kick': return `✅ Kicked ${tag}`;
-    case 'ban': return `✅ Banned ${tag}`;
-    case 'unban': return `✅ Unbanned ${tag}`;
-    case 'timeout': return `✅ Timed out ${tag}`;
-    case 'untimeout': return `✅ Removed timeout for ${tag}`;
-  }
+  return MODERATION_MESSAGES.confirmation(action, tag);
 }
 
 function friendlyDiscordError(action: ModerationAction, error: unknown): string {
   const code = errorCode(error);
-  if (code === 50013 || code === '50013') return `I don’t have permission to ${action}.`;
-  if (code === 10007 || code === '10007') return 'That member is no longer in this server.';
-  if (code === 10013 || code === '10013') return 'That Discord user could not be found.';
-  if (code === 10026 || code === '10026') return 'That user is not banned from this server.';
-  return `I couldn’t ${action}. Please try again or check my permissions.`;
+  if (code === 50013 || code === '50013') return MODERATION_MESSAGES.noPermission(action);
+  if (code === 10007 || code === '10007') return MODERATION_MESSAGES.memberLeft;
+  if (code === 10013 || code === '10013') return MODERATION_MESSAGES.userNotFound;
+  if (code === 10026 || code === '10026') return MODERATION_MESSAGES.userNotBanned;
+  return MODERATION_MESSAGES.actionFailed(action);
 }
 
 function errorCode(error: unknown): number | string | undefined {

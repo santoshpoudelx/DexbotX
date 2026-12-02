@@ -41,6 +41,7 @@ const optionalProfileUrls = [
 
 const keywords = [
   'DexBotX',
+  'Discord',
   'Dex bot for Discord',
   'DexBot',
   'Dexbot Discord bot',
@@ -74,7 +75,7 @@ export const SITE = {
   discordSupportUrl:
     process.env.NEXT_PUBLIC_DISCORD_SUPPORT_URL
     ?? process.env.NEXT_PUBLIC_DISCORD_SERVER_URL
-    ?? 'https://discord.gg/RVy67hyCZ',
+    ?? 'https://discord.gg/7FRXMFfrTd',
   ...(youtubeProfileUrl ? { youtubeProfileUrl } : {}),
   profileUrls: [githubUrl, ...(youtubeProfileUrl ? [youtubeProfileUrl] : []), ...optionalProfileUrls],
   socialImage: {
