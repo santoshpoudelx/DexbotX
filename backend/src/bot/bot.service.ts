@@ -214,10 +214,10 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
         this.database.db.update(economyWallets).set({ leftServer: false, updatedAt: new Date() })
           .where(and(eq(economyWallets.guildId, member.guild.id), eq(economyWallets.userId, member.id))),
       );
-      void this.safe('welcome', () => this.handleMember('welcome', member))
-        .then(() => this.safe('auto-role', () => this.handleAutoRoleMemberJoin(member)));
+      void this.safe(`welcome guildId=${member.guild.id} userId=${member.id}`, () => this.handleMember('welcome', member))
+        .then(() => this.safe(`auto-role guildId=${member.guild.id} userId=${member.id}`, () => this.handleAutoRoleMemberJoin(member)));
     });
-    c.on(Events.GuildMemberUpdate, (oldMember, member) => this.safe('member-update', async () => {
+    c.on(Events.GuildMemberUpdate, (oldMember, member) => this.safe(`member-update guildId=${member.guild.id} userId=${member.id}`, async () => {
       if (this.client.user && member.id === this.client.user.id) {
         await Promise.all([
           this.sync.refreshBotStatusFromGateway(member.guild),
@@ -226,7 +226,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
       }
       await this.handleAutoRoleMemberUpdate(oldMember, member);
     }));
-    c.on(Events.GuildMemberRemove, (m) => this.safe('goodbye', async () => {
+    c.on(Events.GuildMemberRemove, (m) => this.safe(`goodbye guildId=${m.guild.id} userId=${m.id}`, async () => {
       await this.redis.client.del(
         this.memberRolesKey(m.guild.id, m.id),
         `guild:${m.guild.id}:autorole-pending:${m.id}`,
@@ -377,7 +377,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
         memberCount: guild.memberCount,
         bannerUrl: config.image.enabled && config.image.useServerBanner ? guild.bannerURL({ extension: 'png', size: 1024, forceStatic: true }) : null,
       },
-    });
+    }, member.joinedTimestamp ?? undefined);
   }
 
   private async handleAutoRoleMemberJoin(member: GuildMember | PartialGuildMember): Promise<void> {

@@ -48,20 +48,22 @@ export class MemberEventsQueue implements OnModuleDestroy {
     this.queue.on('error', (err) => this.logger.error(`Queue error: ${err.message}`));
   }
 
-  async enqueue(job: MemberEventJob): Promise<void> {
+  async enqueue(job: MemberEventJob, memberJoinedAt?: number): Promise<void> {
     // The 15s bucket drops duplicate gateway deliveries of the same join/leave.
     const bucket = Math.floor(Date.now() / 15_000);
-    await this.queue.add(job.kind, job, { jobId: `${job.kind}-${job.guildId}-${job.user.id}-${bucket}` });
+    await this.queue.add(job.kind, job, {
+      jobId: `${job.kind}-${job.guildId}-${job.user.id}-${memberJoinedAt === undefined ? '' : `${memberJoinedAt}-`}${bucket}`,
+    });
   }
 
   async enqueueAutoRole(job: AutoRoleJob, delaySeconds: number): Promise<void> {
     await this.queue.add('auto-role', job, {
-      jobId: `autorole:${job.guildId}:${job.userId}:${job.joinTimestamp}`,
+      jobId: `auto-role-${job.guildId}-${job.userId}-${job.joinTimestamp}`,
       delay: delaySeconds * 1000,
       attempts: 3,
       backoff: { type: 'exponential', delay: 2000 },
-      removeOnComplete: { age: 3600, count: 1000 },
-      removeOnFail: { age: 24 * 3600, count: 5000 },
+      removeOnComplete: true,
+      removeOnFail: { age: 24 * 3600, count: 100 },
     });
   }
 

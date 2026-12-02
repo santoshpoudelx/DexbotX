@@ -351,6 +351,7 @@ The Drizzle SQL directory and journal contain 15 migrations, `0000`-`0014`. Migr
 ### Jobs, cron, real-time
 - BullMQ queue name: `member-events`; producer `backend/src/bot/bot.service.ts`; consumer `backend/src/worker/member-events.processor.ts`.
 - Welcome/goodbye jobs retry five times with exponential 2-second backoff. Auto-role jobs retry three times with exponential backoff; active Discord `retryAfter` and the shared Discord cooldown are rescheduled through BullMQ delayed state.
+- Member-event job IDs use hyphens and include the member's join timestamp when available, plus a 15-second duplicate-delivery bucket; without a timestamp they retain the bucket-only ID. Auto-role IDs use hyphens and the join timestamp. Completed auto-role jobs are removed immediately, while failed jobs remain available for admin retry with a 100-job retention cap.
 - Auto-role assignment uses per-guild Redis slots and a token-checked assignment lock; member role IDs are cached from gateway add/update/remove events so the worker avoids a Discord member GET.
 - Auto-role timing is always smart and server-calculated; legacy fixed-delay values are normalized to smart timing. Role hierarchy comparisons use Discord's snowflake tie-break for roles at equal positions, and bot hierarchy status is refreshed on role events.
 - A missing or legacy bot-status cache is refreshed from Discord using the current guild-role snapshot before dashboard classification or member assignment.
@@ -749,6 +750,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 | Date | Change | Files/Sections updated |
 |---|---|---|
+| 2026-12-02 | Replaced the invalid colon in auto-role BullMQ IDs, made message IDs membership-specific, added contextual member-event failure logs, and bounded auto-role job retention | `backend/src/queue/member-events.queue.ts`; `backend/src/queue/member-events.queue.spec.ts`; `backend/src/bot/bot.service.ts`; `backend/test/api.e2e-spec.ts`; Jobs documentation |
 | 2026-12-02 | Hardcoded the production dashboard URL in the `/help` response instead of deriving it from the local backend origin | `backend/src/default/bot.ts`; `backend/src/bot/bot.service.ts`; help command test |
 | 2026-12-02 | Added migration 0014 to restore the current Auto Roles embed-enabled database default while keeping announcements disabled by default | `backend/drizzle/0014_auto_role_embed_default.sql`; `backend/test/economy.e2e-spec.ts`; migration and changelog documentation |
 | 2026-12-02 | Set the provided Discord invite as the shared backend onboarding and frontend site support URL default | `backend/src/core/config.ts`; backend/frontend `.env.example`; `frontend/src/lib/site.ts`; configuration tests; environment variable documentation |

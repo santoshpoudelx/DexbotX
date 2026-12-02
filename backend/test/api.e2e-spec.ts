@@ -2195,7 +2195,7 @@ describe('Bot → queue → worker', () => {
       channelId: C1,
       user: { id: '888222888222888222', username: 'newbie', displayName: 'Newbie', avatarUrl: 'https://cdn.discordapp.com/embed/avatars/1.png' },
       guild: { name: 'Alpha Guild', memberCount: 121, bannerUrl: null },
-    });
+    }, 1234);
 
     const job = await waitFor(async () => {
       const completed = await queue().getJobs(['completed']);
@@ -2216,7 +2216,7 @@ describe('Bot → queue → worker', () => {
       channelId: C1,
       user: { id: '999000999000999000', username: 'leaver', displayName: 'Leaver', avatarUrl: 'https://cdn.discordapp.com/embed/avatars/2.png' },
       guild: { name: 'Alpha Guild', memberCount: 120, bannerUrl: null },
-    });
+    }, 5678);
     const job = await waitFor(async () => {
       const done = await queue().getJobs(['completed']);
       return done.find((j) => j.data.kind === 'goodbye');
