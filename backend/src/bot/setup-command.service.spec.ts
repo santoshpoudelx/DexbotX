@@ -153,6 +153,32 @@ describe('SetupCommandService', () => {
     );
   });
 
+  it('returns from a channel or role selector to the setup panel atomically', async () => {
+    const { service, settings, economySetup } = createSetupHarness();
+    settings.get.mockResolvedValue(defaultGuildMessages());
+    economySetup.get.mockResolvedValue(null);
+    const interaction = {
+      customId: `setup:back:panel:${guildId}`,
+      guild: { id: guildId, name: 'Test Guild', ownerId },
+      user: { id: ownerId },
+      memberPermissions: { has: jest.fn(() => true) },
+      deferUpdate: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn().mockResolvedValue(undefined),
+      editReply: jest.fn().mockResolvedValue(undefined),
+    };
+
+    await service.handleButton(interaction as never);
+    service.onApplicationShutdown();
+
+    expect(interaction.deferUpdate).not.toHaveBeenCalled();
+    expect(interaction.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        embeds: expect.any(Array),
+        components: expect.any(Array),
+      }),
+    );
+  });
+
   it('shows a disabled three-dot loading button until a setup update completes', async () => {
     const { service, database, setStored, tx } = createSetupHarness();
     const messages = defaultGuildMessages();

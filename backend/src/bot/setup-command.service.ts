@@ -322,13 +322,18 @@ export class SetupCommandService implements OnApplicationShutdown {
       return;
     }
 
-    await interaction.deferUpdate();
     if (feature === 'back' && action === 'panel') {
-      const state = await this.loadPanelState(guildId);
-      await interaction.editReply(this.buildPanelPayload(guildId, interaction.guild.name, state));
-      this.scheduleExpiration(interaction, guildId, interaction.guild.name);
+      try {
+        const state = await this.loadPanelState(guildId);
+        await interaction.update(this.buildPanelPayload(guildId, interaction.guild.name, state));
+        this.scheduleExpiration(interaction, guildId, interaction.guild.name);
+      } catch (error) {
+        this.logger.error(`Setup back-to-panel update failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+        throw error;
+      }
       return;
     }
+    await interaction.deferUpdate();
     if (feature === 'welcome' || feature === 'goodbye') {
       const kind: MessageKind = feature;
       const state = await this.loadPanelState(guildId);
