@@ -1,4 +1,14 @@
-import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react';
+import {
+  createApi,
+  fetchBaseQuery,
+  type BaseQueryFn,
+  type FetchArgs,
+  type FetchBaseQueryError,
+} from '@reduxjs/toolkit/query/react';
+import { toast } from 'sonner';
+import { parseRetryAfter, rateLimitMessage } from '@/lib/rate-limit';
+import { setLoggedOutHintCookie } from '@/lib/utils';
+import { api } from './api';
 import type {
   AdminFailure,
   AdminGuildDetail,
@@ -12,10 +22,24 @@ import type {
   AdminMessageChannels,
 } from '@/lib/admin-types';
 
+const rawAdminBaseQuery = fetchBaseQuery({ baseUrl: '/api', credentials: 'same-origin' });
+
+const adminBaseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (args, baseQueryApi, extra) => {
+  const result = await rawAdminBaseQuery(args, baseQueryApi, extra);
+  if (result.error?.status === 401 && typeof window !== 'undefined') {
+    setLoggedOutHintCookie();
+    baseQueryApi.dispatch(api.util.invalidateTags(['Auth']));
+  }
+  if (result.error?.status === 429 && typeof window !== 'undefined') {
+    toast.error(rateLimitMessage(parseRetryAfter(result.meta?.response?.headers.get('retry-after'))), { id: 'rate-limit' });
+  }
+  return result;
+};
+
 export const adminApi = createApi({
   reducerPath: 'adminApi',
   tagTypes: ['AdminGuilds', 'AdminGuild', 'AdminFailures', 'AdminUsers', 'AdminContent', 'AdminFlags', 'AdminAudit'],
-  baseQuery: fetchBaseQuery({ baseUrl: '/api', credentials: 'same-origin' }),
+  baseQuery: adminBaseQuery,
   refetchOnFocus: false,
   refetchOnReconnect: false,
   refetchOnMountOrArgChange: false,

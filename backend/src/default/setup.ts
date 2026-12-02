@@ -63,9 +63,12 @@ export const SETUP_MESSAGES = {
   roleSelectPlaceholder: 'Select a role to assign to new members',
   rolePromptTitle: 'Choose Auto Role',
   rolePromptDescription: 'Select a role positioned below DexBotX’s highest role. Managed/bot roles, `@everyone`, and admin/moderation roles are rejected.',
+  backButton: 'Back to Setup',
+  economyNotEnabledForChannel: 'Enable Economy first before choosing an announcements channel.',
   permissionNames: {
     viewChannel: 'View Channel',
     sendMessages: 'Send Messages',
     embedLinks: 'Embed Links',
+    attachFiles: 'Attach Files',
   },
 } as const;

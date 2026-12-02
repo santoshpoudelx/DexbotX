@@ -27,6 +27,7 @@ interface GuildEvent {
 const channelRevisions = new Map<string, number>();
 const pendingChannelRevisions = new Map<string, number>();
 const RECONNECT_DELAY_MS = 3000;
+const TERMINAL_CLOSE_CODES = new Set([4401, 4403]);
 const RELEASE_CLOSE_DELAY_MS = 5 * 60_000;
 const HIDDEN_CLOSE_DELAY_MS = 5 * 60_000;
 const statusListeners = new Set<() => void>();
@@ -127,13 +128,16 @@ async function openConnection(connection: Connection): Promise<void> {
     socket.addEventListener('open', () => {
       if (connection.stopped || connection.socket !== socket) return;
       socket.send(JSON.stringify({ type: 'join', guildId: connection.guildId }));
-      setStatus('live');
     });
     socket.addEventListener('message', (event) => handleSocketMessage(connection, event.data));
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
       if (connection.socket !== socket) return;
       connection.socket = null;
       setStatus('reconnecting');
+      if (TERMINAL_CLOSE_CODES.has(event.code)) {
+        stop(connection);
+        return;
+      }
       scheduleReconnect(connection);
     });
     socket.addEventListener('error', () => socket.close());
@@ -188,17 +192,38 @@ function handleSocketMessage(connection: Connection, raw: unknown): void {
   if (!isGuildEvent(event) || event.guildId !== connection.guildId) return;
 
   if (event.type === 'joined' && typeof event.rev === 'number') {
+    setStatus('live');
     const currentRevision = channelRevisions.get(connection.guildId);
     if (currentRevision === undefined) {
       channelRevisions.set(connection.guildId, event.rev);
     } else if (event.rev > currentRevision) {
       acceptChannelRevision(connection, event.rev);
+      connection.dispatch(api.util.invalidateTags([
+        { type: 'Guild', id: connection.guildId },
+        { type: 'Roles', id: connection.guildId },
+        { type: 'Economy', id: connection.guildId },
+        { type: 'Economy', id: `${connection.guildId}:items` },
+      ]));
     }
   } else if (event.kind === 'channels' && typeof event.rev === 'number') {
     acceptChannelRevision(connection, event.rev);
+  } else if (event.kind === 'roles') {
+    if (typeof event.rev === 'number') channelRevisions.set(connection.guildId, Math.max(channelRevisions.get(connection.guildId) ?? 0, event.rev));
+    connection.dispatch(api.util.invalidateTags([
+      { type: 'Roles', id: connection.guildId },
+      { type: 'Guild', id: connection.guildId },
+    ]));
+  } else if (event.kind === 'installed') {
+    if (typeof event.rev === 'number') channelRevisions.set(connection.guildId, Math.max(channelRevisions.get(connection.guildId) ?? 0, event.rev));
+    connection.dispatch(api.util.invalidateTags([
+      'Guilds',
+      { type: 'Guild', id: connection.guildId },
+    ]));
   } else if (event.kind === 'settings') {
+    if (typeof event.rev === 'number') channelRevisions.set(connection.guildId, Math.max(channelRevisions.get(connection.guildId) ?? 0, event.rev));
     connection.dispatch(api.util.invalidateTags([{ type: 'Guild', id: connection.guildId }]));
   } else if (event.kind === 'economy') {
+    if (typeof event.rev === 'number') channelRevisions.set(connection.guildId, Math.max(channelRevisions.get(connection.guildId) ?? 0, event.rev));
     connection.dispatch(api.util.invalidateTags([
       { type: 'Economy', id: connection.guildId },
       { type: 'Economy', id: `${connection.guildId}:items` },

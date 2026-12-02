@@ -1132,6 +1132,12 @@ export class EconomyCommandService {
     if (receiver.bot) {
       return interaction.editReply(ECONOMY_MESSAGES.transfer.cannotSendToBot);
     }
+    if (typeof interaction.guild?.members?.fetch === 'function') {
+      const receiverMember = await interaction.guild.members.fetch(receiver.id).catch(() => null);
+      if (!receiverMember) {
+        return interaction.editReply(ECONOMY_MESSAGES.transfer.eligibility);
+      }
+    }
     try {
       const result = await this.wallet.sendDex(guildId, interaction.user.id, receiver.id, amount);
       if (settings.announcementEvents.gifts) {

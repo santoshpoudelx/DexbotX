@@ -104,6 +104,8 @@ export const api = createApi({
         { type: 'Guild', id: guildId },
         { type: 'Channels', id: guildId },
         { type: 'Roles', id: guildId },
+        { type: 'Economy', id: guildId },
+        { type: 'Economy', id: `${guildId}:items` },
       ],
     }),
     getPresets: b.query<Preset[], void>({
@@ -182,7 +184,11 @@ export const api = createApi({
     }),
     enableEconomy: b.mutation<{ ok: boolean; message: string; channels?: Record<string, string> }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/enable`, method: 'POST' }),
-      invalidatesTags: (_r, _e, guildId) => [{ type: 'Economy', id: guildId }],
+      invalidatesTags: (_r, _e, guildId) => [
+        { type: 'Economy', id: guildId },
+        { type: 'Economy', id: `${guildId}:items` },
+        { type: 'Channels', id: guildId },
+      ],
     }),
     disableEconomy: b.mutation<{ ok: true }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/disable`, method: 'POST' }),
@@ -281,7 +287,10 @@ export const api = createApi({
     }),
     deleteEconomyChannels: b.mutation<{ ok: true }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/delete-channels`, method: 'POST', body: { confirm: true } }),
-      invalidatesTags: (_r, _e, guildId) => [{ type: 'Economy', id: guildId }],
+      invalidatesTags: (_r, _e, guildId) => [
+        { type: 'Economy', id: guildId },
+        { type: 'Channels', id: guildId },
+      ],
     }),
   }),
 });

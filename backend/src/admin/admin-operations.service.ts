@@ -6,7 +6,26 @@ import {
 import { Job } from 'bullmq';
 import { and, count, eq, ilike, lt, or } from 'drizzle-orm';
 import { DatabaseService } from '../db/database.service';
-import { auditLogs, guildChannels, guildRoles, guildSettings, guildTemplates, guilds, modActions } from '../db/schema';
+import {
+  auditLogs,
+  autoRoleEvents,
+  dailyClaims,
+  economyAuditLog,
+  economyBounties,
+  economySettings,
+  economyTransactions,
+  economyWallets,
+  guildChannels,
+  guildRoles,
+  guildSettings,
+  guildTemplates,
+  guilds,
+  modActions,
+  shopItems,
+  stealLog,
+  stealWindows,
+  walletEffects,
+} from '../db/schema';
 import { DiscordApiError, DiscordRestService } from '../discord/discord-rest.service';
 import { MemberEventsQueue, type AutoRoleJob, type MemberEventJob } from '../queue/member-events.queue';
 import { defaultGuildMessages } from '../shared/message-config';
@@ -178,6 +197,14 @@ export class AdminOperationsService {
         set: { welcome, goodbye, updatedBy: adminId, updatedAt: new Date() },
       });
     await this.settings.invalidate(guildId);
+    if (typeof this.redis.client.incr === 'function' && typeof this.redis.client.publish === 'function') {
+      await this.redis.client.incr(`guild:${guildId}:rev`)
+        .then((rev) => this.redis.client.publish(
+          `guild:${guildId}:events`,
+          JSON.stringify({ type: 'updated', guildId, kind: 'settings', data: {}, rev }),
+        ))
+        .catch(() => undefined);
+    }
     await this.audit.log(adminId, 'guild.disable', guildId, { welcome: false, goodbye: false });
     return { ok: true };
   }
@@ -219,6 +246,17 @@ export class AdminOperationsService {
     await this.database.db.transaction(async (tx) => {
       await tx.delete(auditLogs).where(eq(auditLogs.guildId, guildId));
       await tx.delete(modActions).where(eq(modActions.guildId, guildId));
+      await tx.delete(autoRoleEvents).where(eq(autoRoleEvents.guildId, guildId));
+      await tx.delete(economyAuditLog).where(eq(economyAuditLog.guildId, guildId));
+      await tx.delete(economyTransactions).where(eq(economyTransactions.guildId, guildId));
+      await tx.delete(economyBounties).where(eq(economyBounties.guildId, guildId));
+      await tx.delete(stealLog).where(eq(stealLog.guildId, guildId));
+      await tx.delete(stealWindows).where(eq(stealWindows.guildId, guildId));
+      await tx.delete(dailyClaims).where(eq(dailyClaims.guildId, guildId));
+      await tx.delete(walletEffects).where(eq(walletEffects.guildId, guildId));
+      await tx.delete(shopItems).where(eq(shopItems.guildId, guildId));
+      await tx.delete(economyWallets).where(eq(economyWallets.guildId, guildId));
+      await tx.delete(economySettings).where(eq(economySettings.guildId, guildId));
       await tx.delete(guildSettings).where(eq(guildSettings.guildId, guildId));
       await tx.delete(guildChannels).where(eq(guildChannels.guildId, guildId));
       await tx.delete(guildRoles).where(eq(guildRoles.guildId, guildId));
@@ -240,6 +278,9 @@ export class AdminOperationsService {
       `rl:admin-message:guild:${guildId}`,
       `discord:cache:channels:${guildId}`,
       `discord:cache:system-channel:${guildId}`,
+      `economy:state:${guildId}`,
+      `economy:items:${guildId}`,
+      `economy:leaderboard:${guildId}`,
       'admin:content',
     ];
     await this.redis.client.del(...keys);

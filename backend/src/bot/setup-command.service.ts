@@ -20,7 +20,6 @@ import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../db/database.service';
 import { auditLogs, economyAuditLog, economySettings, guildSettings } from '../db/schema';
 import { EconomySetupService } from '../economy/economy-setup.service';
-import { defaultEconomySettings } from '../economy/economy.schema';
 import { RedisService } from '../redis/redis.service';
 import { SettingsCache } from '../redis/settings-cache.service';
 import { getAutoRoleSafetyReason, normalizeAutoRoleConfig, type AutoRoleConfig } from '../shared/auto-roles';
@@ -324,6 +323,12 @@ export class SetupCommandService implements OnApplicationShutdown {
     }
 
     await interaction.deferUpdate();
+    if (feature === 'back' && action === 'panel') {
+      const state = await this.loadPanelState(guildId);
+      await interaction.editReply(this.buildPanelPayload(guildId, interaction.guild.name, state));
+      this.scheduleExpiration(interaction, guildId, interaction.guild.name);
+      return;
+    }
     if (feature === 'welcome' || feature === 'goodbye') {
       const kind: MessageKind = feature;
       const state = await this.loadPanelState(guildId);
@@ -444,7 +449,8 @@ export class SetupCommandService implements OnApplicationShutdown {
       return;
     }
 
-    const missing = await this.checkChannelPermissions(interaction.guild, channel);
+    const requireAttachFiles = feature === 'welcome' || feature === 'goodbye';
+    const missing = await this.checkChannelPermissions(interaction.guild, channel, requireAttachFiles);
     if (missing.length > 0) {
       await interaction.followUp({
         content: SETUP_MESSAGES.cannotPost(channel.id, missing),
@@ -594,6 +600,12 @@ export class SetupCommandService implements OnApplicationShutdown {
       .setMinValues(1)
       .setMaxValues(1);
 
+    const backRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`setup:back:panel:${guildId}`)
+        .setLabel(SETUP_MESSAGES.backButton)
+        .setStyle(ButtonStyle.Secondary),
+    );
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
@@ -601,7 +613,7 @@ export class SetupCommandService implements OnApplicationShutdown {
           .setColor(0x5865f2)
           .setDescription(SETUP_MESSAGES.channelPromptDescription(label)),
       ],
-      components: [new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(select)],
+      components: [new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(select), backRow],
     });
   }
 
@@ -612,6 +624,12 @@ export class SetupCommandService implements OnApplicationShutdown {
       .setMinValues(1)
       .setMaxValues(1);
 
+    const backRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`setup:back:panel:${guildId}`)
+        .setLabel(SETUP_MESSAGES.backButton)
+        .setStyle(ButtonStyle.Secondary),
+    );
     await interaction.editReply({
       embeds: [
         new EmbedBuilder()
@@ -619,17 +637,18 @@ export class SetupCommandService implements OnApplicationShutdown {
           .setColor(0x5865f2)
           .setDescription(SETUP_MESSAGES.rolePromptDescription),
       ],
-      components: [new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(select)],
+      components: [new ActionRowBuilder<RoleSelectMenuBuilder>().addComponents(select), backRow],
     });
   }
 
-  private async checkChannelPermissions(guild: Guild, channel: GuildBasedChannel): Promise<string[]> {
+  private async checkChannelPermissions(guild: Guild, channel: GuildBasedChannel, requireAttachFiles = false): Promise<string[]> {
     const me = guild.members.me ?? (await guild.members.fetchMe());
     const perms = channel.permissionsFor(me);
     const missing: string[] = [];
     if (!perms?.has(PermissionFlagsBits.ViewChannel)) missing.push(SETUP_MESSAGES.permissionNames.viewChannel);
     if (!perms?.has(PermissionFlagsBits.SendMessages)) missing.push(SETUP_MESSAGES.permissionNames.sendMessages);
     if (!perms?.has(PermissionFlagsBits.EmbedLinks)) missing.push(SETUP_MESSAGES.permissionNames.embedLinks);
+    if (requireAttachFiles && !perms?.has(PermissionFlagsBits.AttachFiles)) missing.push(SETUP_MESSAGES.permissionNames.attachFiles);
     return missing;
   }
 
@@ -699,20 +718,12 @@ export class SetupCommandService implements OnApplicationShutdown {
     const now = new Date();
     await this.database.db.transaction(async (tx) => {
       const existing = await tx.select().from(economySettings).where(eq(economySettings.guildId, guildId)).limit(1);
-      if (existing[0]) {
-        await tx.update(economySettings)
-          .set({ announcementsChannelId: channelId, updatedAt: now })
-          .where(eq(economySettings.guildId, guildId));
-      } else {
-        await tx.insert(economySettings).values({
-          guildId,
-          enabled: true,
-          paused: false,
-          announcementsChannelId: channelId,
-          config: defaultEconomySettings() as unknown as Record<string, unknown>,
-          updatedAt: now,
-        });
+      if (!existing[0] || !existing[0].enabled) {
+        throw new Error(SETUP_MESSAGES.economyNotEnabledForChannel);
       }
+      await tx.update(economySettings)
+        .set({ announcementsChannelId: channelId, updatedAt: now })
+        .where(eq(economySettings.guildId, guildId));
       await tx.insert(economyAuditLog).values({
         guildId,
         actorId: userId,

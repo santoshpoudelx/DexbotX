@@ -352,6 +352,10 @@ export class EconomySetupService {
     }
   }
 
+  async cancelScheduledJobs(guildId: string) {
+    await this.windows.cancelScheduledJobs(guildId);
+  }
+
   async disable(guildId: string, actorId: string, source: 'dashboard' | 'command') {
     await this.database.db.update(economySettings).set({ enabled: false, updatedAt: new Date() }).where(eq(economySettings.guildId, guildId));
     await this.database.db.insert(economyAuditLog).values({ guildId, actorId, source, action: 'economy.disable', after: { enabled: false } });
@@ -376,7 +380,17 @@ export class EconomySetupService {
   async updateSettings(guildId: string, settings: EconomySettings, actorId: string, guildName?: string) {
     const parsed = economySettingsSchema.parse(settings);
     const existing = await this.database.db.select().from(economySettings).where(eq(economySettings.guildId, guildId)).limit(1);
-    await this.database.db.update(economySettings).set({ config: parsed, updatedAt: new Date() }).where(eq(economySettings.guildId, guildId));
+    const now = new Date();
+    await this.database.db.insert(economySettings).values({
+      guildId,
+      enabled: false,
+      paused: false,
+      config: parsed,
+      updatedAt: now,
+    }).onConflictDoUpdate({
+      target: economySettings.guildId,
+      set: { config: parsed, updatedAt: now },
+    });
     await this.database.db.insert(economyAuditLog).values({ guildId, actorId, source: 'dashboard', action: 'economy.settings.update', after: parsed as unknown as Record<string, unknown> });
     await this.invalidateCache(guildId);
     void (async () => {
