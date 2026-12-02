@@ -49,6 +49,7 @@ Planned or not implemented in the current code:
 - BullMQ 6.3.15.
 - Zod 4.6.7 for environment and message validation.
 - Pino/nestjs-pino for logs, Helmet/compression/cookie-parser, Prometheus `prom-client`, Sentry 11.8.
+- npm overrides `ws` to `^8.22.3` to keep transitive WebSocket dependencies on a patched release.
 - `@napi-rs/canvas` for card rendering and Multer-style upload interception for image uploads.
 - Jest 29, ts-jest, Supertest, ESLint 10, TypeScript 5.9.
 
@@ -783,7 +784,8 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 | 2026-11-25 | Handle and warn on economy component interactions that Discord reports as already acknowledged, editing the existing ephemeral reply | `backend/src/bot/economy-command.service.ts`; `backend/src/bot/economy-command.service.spec.ts`; this guide |
 | 2026-11-25 | Run backend/frontend CI and security scans on all branch pushes and pull requests while keeping Vercel Git deployments restricted to `main` | `.github/workflows/backend-ci.yml`; `.github/workflows/frontend-ci.yml`; `.github/workflows/security.yml`; this guide |
 | 2026-11-25 | Replace bounty member-list downloads with Discord user-select menus to avoid Gateway opcode 8 rate limits | `backend/src/bot/economy-command.service.ts`; `backend/src/bot/bot.service.ts`; `backend/src/bot/economy-command.service.spec.ts`; Discord store section |
+| 2026-12-02 | Override transitive `ws` dependencies to a patched version without upgrading NestJS across a major version | `backend/package.json`; `backend/package-lock.json`; backend tech stack |
 
 ## 15. Last updated
 
-2026-11-25
+2026-12-02
