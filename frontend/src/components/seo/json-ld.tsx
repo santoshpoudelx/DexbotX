@@ -30,6 +30,8 @@ export function SiteStructuredData() {
     'Automatic role management',
     'Welcome and goodbye messages',
     'Moderation commands',
+    'Opt-in Dex economy and role store',
+    'Discord /setup command configuration',
   ];
 
   return (

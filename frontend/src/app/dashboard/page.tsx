@@ -13,7 +13,7 @@ import { Badge, Card } from '@/components/ui/misc';
 import { errorMessage } from '@/lib/errors';
 import { readGuildsCache, writeGuildsCache } from '@/lib/server-cache';
 import { cn } from '@/lib/utils';
-import { useGetGuildsQuery, useGetMeQuery } from '@/store/api';
+import { api, useGetGuildsQuery, useGetMeQuery } from '@/store/api';
 
 function DashboardContent() {
   const router = useRouter();
@@ -23,6 +23,8 @@ function DashboardContent() {
   const [retryTick, setRetryTick] = useState(0);
 
   const { data: me } = useGetMeQuery();
+  const prefetchGuild = api.usePrefetch('getGuild');
+  const prefetchChannels = api.usePrefetch('getChannels');
   const { data: guilds, isLoading, isFetching, error, refetch } = useGetGuildsQuery(undefined, {
     pollingInterval: added && !timedOut ? 2000 : 0,
   });
@@ -134,7 +136,9 @@ function DashboardContent() {
                   </div>
                 </div>
                 {g.botInstalled ? (
-                  <Link prefetch href={`/dashboard/${g.id}/welcome`} className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'mt-auto w-full')}>
+                  <Link prefetch href={`/dashboard/${g.id}/welcome`}
+                  onMouseEnter={() => { prefetchGuild(g.id); prefetchChannels(g.id); }}
+                  onFocus={() => { prefetchGuild(g.id); prefetchChannels(g.id); }} className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'mt-auto w-full')}>
                     Configure <ArrowRight />
                   </Link>
                 ) : (

@@ -4,6 +4,7 @@ import {
   PermissionFlagsBits,
   type PermissionResolvable,
 } from 'discord.js';
+import { MODERATION_MESSAGES } from '../../default/messages';
 
 export type ModerationAction = 'kick' | 'ban' | 'unban' | 'timeout' | 'untimeout';
 
@@ -19,36 +20,38 @@ export interface ModerationCheck {
 
 export function moderationGuard(check: ModerationCheck): string | null {
   const { action, guild, moderator, targetUserId, targetIsBot, targetMember, permission } = check;
-  if (!moderator.permissions.has(permission)) return `You need the ${permissionName(action)} permission to ${action}.`;
-  if (targetUserId === guild.ownerId) return 'You can’t moderate the server owner.';
-  if (targetUserId === moderator.id) return 'You can’t moderate yourself.';
-  if (targetUserId === guild.client.user?.id) return 'You can’t moderate me.';
+  if (!moderator.permissions.has(permission)) {
+    return MODERATION_MESSAGES.permissionNeeded(permissionName(action), action);
+  }
+  if (targetUserId === guild.ownerId) return MODERATION_MESSAGES.serverOwner;
+  if (targetUserId === moderator.id) return MODERATION_MESSAGES.yourself;
+  if (targetUserId === guild.client.user?.id) return MODERATION_MESSAGES.bot;
   const bot = guild.members.me;
-  if (!bot) return 'I can’t verify my server permissions right now.';
-  if (!bot.permissions.has(permission)) return `I can’t ${action}: I’m missing the ${permissionName(action)} permission.`;
+  if (!bot) return MODERATION_MESSAGES.cannotVerifyBotPermissions;
+  if (!bot.permissions.has(permission)) {
+    return MODERATION_MESSAGES.missingBotPermission(action, permissionName(action));
+  }
 
   if (!targetMember) return null;
   if (targetIsBot && targetMember.roles.highest.comparePositionTo(bot.roles.highest) > 0) {
-    return 'I can’t moderate that bot: its role is above mine. Move DexBotX’s role above theirs in Server Settings > Roles; Administrator does not bypass role hierarchy.';
+    return MODERATION_MESSAGES.botRoleAbove;
   }
   if (moderator.id !== guild.ownerId && moderator.roles.highest.comparePositionTo(targetMember.roles.highest) <= 0) {
-    return 'You can’t moderate them: their role is equal to or above yours.';
+    return MODERATION_MESSAGES.targetRoleAboveModerator;
   }
   if (bot.roles.highest.comparePositionTo(targetMember.roles.highest) <= 0) {
-    return `I can’t ${action === 'untimeout' ? 'remove their timeout' : action === 'timeout' ? 'timeout' : action}: their role is equal to or above mine. Move DexBotX’s role above theirs in Server Settings > Roles; Administrator does not bypass role hierarchy.`;
+    return MODERATION_MESSAGES.targetRoleAboveBot(action);
   }
-  if (action === 'kick' && !targetMember.kickable) return 'I can’t kick them: Discord says they aren’t kickable.';
-  if (action === 'ban' && !targetMember.bannable) return 'I can’t ban them: Discord says they aren’t bannable.';
+  if (action === 'kick' && !targetMember.kickable) return MODERATION_MESSAGES.notKickable;
+  if (action === 'ban' && !targetMember.bannable) return MODERATION_MESSAGES.notBannable;
   if ((action === 'timeout' || action === 'untimeout') && !targetMember.moderatable) {
-    return 'I can’t change their timeout: Discord says they aren’t moderatable.';
+    return MODERATION_MESSAGES.notModeratable;
   }
   return null;
 }
 
 function permissionName(action: ModerationAction): string {
-  if (action === 'kick') return 'Kick Members';
-  if (action === 'ban' || action === 'unban') return 'Ban Members';
-  return 'Moderate Members';
+  return MODERATION_MESSAGES.permissionNames[action];
 }
 
 export { PermissionFlagsBits };

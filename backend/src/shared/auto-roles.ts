@@ -1,16 +1,12 @@
 import { z } from 'zod';
+import {
+  AUTO_ROLE_SAFETY_MESSAGES,
+  DEFAULT_AUTO_ROLE_EMBED,
+  DEFAULT_AUTO_ROLE_MESSAGE,
+} from '../default/messages';
 
 export const MAX_AUTO_ROLES = 1;
 export const MAX_AUTO_ROLE_DELAY_SECONDS = 480;
-
-const DEFAULT_AUTO_ROLE_MESSAGE = 'Congratulations {user} You unlocked new {role} role.';
-const DEFAULT_AUTO_ROLE_EMBED = {
-  enabled: false,
-  title: 'Role assigned {role}',
-  description: 'Enjoy your new permissions and privileges! ✨',
-  color: '#7c6cff',
-  footer: 'Enjoy your new role! 💜',
-};
 
 export const defaultAutoRoleConfig = (): AutoRoleConfig => ({
   enabled: false,
@@ -288,7 +284,7 @@ export function getAutoRoleSafetyReason(
   role: AutoRoleSafetyRole,
   botStatus: AutoRoleBotStatus,
 ): AutoRoleSafetyReason | null {
-  if (role.id === guildId || role.name.toLowerCase() === '@everyone') return 'everyone';
+  if (role.id === guildId || role.name.toLowerCase() === '@everyone') return AUTO_ROLE_SAFETY_MESSAGES.everyone;
   if (
     role.managed
     || role.tags?.bot_id
@@ -297,21 +293,21 @@ export function getAutoRoleSafetyReason(
     || role.tags?.guild_connections
     || role.tags?.is_linked_role
     || role.tags?.subscription_listing_id
-  ) return 'bot or integration role';
+  ) return AUTO_ROLE_SAFETY_MESSAGES.managed;
   const aboveBot = botStatus.highestRoleId
     ? compareAutoRoleHierarchy(role, {
       id: botStatus.highestRoleId,
       position: botStatus.highestPosition,
     }) >= 0
     : role.position >= botStatus.highestPosition;
-  if (aboveBot) return 'above the bot\'s role';
+  if (aboveBot) return AUTO_ROLE_SAFETY_MESSAGES.aboveBot;
   const danger =
     (1n << 1n) | (1n << 2n) | (1n << 3n) | (1n << 4n) | (1n << 5n)
     | (1n << 13n) | (1n << 17n) | (1n << 28n) | (1n << 40n);
   try {
-    if ((BigInt(role.permissions || '0') & danger) !== 0n) return 'has admin or moderation permissions';
+    if ((BigInt(role.permissions || '0') & danger) !== 0n) return AUTO_ROLE_SAFETY_MESSAGES.privileged;
   } catch {
-    return 'has admin or moderation permissions';
+    return AUTO_ROLE_SAFETY_MESSAGES.privileged;
   }
   return null;
 }

@@ -7,6 +7,18 @@ export const metadata = createPageMetadata({ path: '/commands', ...PUBLIC_PAGE_S
 
 const COMMANDS = [
   {
+    name: '/setup',
+    action: 'Opens an interactive setup panel to toggle and configure Welcome, Goodbye, Economy, and Auto Roles right inside Discord.',
+    permission: 'Server Owner, Administrator, or Manage Server.',
+    example: '/setup',
+  },
+  {
+    name: '/help',
+    action: 'Shows a quick guide on how to configure and use DexBotX.',
+    permission: 'Everyone in the server.',
+    example: '/help',
+  },
+  {
     name: '/kick',
     action: 'Removes a member from the server. They can join again with a valid invite.',
     permission: 'Members with Kick Members; DexBotX also needs Kick Members.',
@@ -36,6 +48,60 @@ const COMMANDS = [
     permission: 'Members with Moderate Members; DexBotX also needs Moderate Members.',
     example: '/untimeout member:@member',
   },
+  {
+    name: '/reward',
+    action: 'Claims your daily Dex reward and builds your streak.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/reward',
+  },
+  {
+    name: '/balance',
+    action: 'Displays your Dex balance, server rank, streak, and active robbery tools.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/balance',
+  },
+  {
+    name: '/shop & /store',
+    action: 'Lists available store items and purchasable server roles.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/shop',
+  },
+  {
+    name: '/buy',
+    action: 'Purchases an item or role from the Economy store with autocomplete.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/buy item:Shield',
+  },
+  {
+    name: '/gift',
+    action: 'Gifts Dex (up to weekly limits) to an eligible server member.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/gift user:@member amount:100',
+  },
+  {
+    name: '/senddex',
+    action: 'Transfers Dex directly from your vault to another server member.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/senddex user:@member amount:500',
+  },
+  {
+    name: '/robuser',
+    action: 'Attempts to rob another member using a Robbingusertool.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/robuser user:@member',
+  },
+  {
+    name: '/leaderboard',
+    action: 'Shows the top 10 richest members in the server.',
+    permission: 'Everyone (when Economy is enabled).',
+    example: '/leaderboard',
+  },
+  {
+    name: '/economy',
+    action: 'Manages the server economy (on, off, pause, resume, status, give, take, reset, help).',
+    permission: 'Server Owner or Administrator.',
+    example: '/economy status',
+  },
 ] as const;
 
 export default function CommandsPage() {
@@ -46,10 +112,10 @@ export default function CommandsPage() {
         <article className="mt-8 space-y-8">
           <header>
             <h1 className="text-balance text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
-              DexBotX moderation slash commands
+              DexBotX slash commands
             </h1>
             <p className="mt-5 max-w-3xl leading-7 text-muted-foreground">
-              DexBotX provides five moderation commands. The permission shown in Discord controls who can invoke each command; the bot must also have the matching permission. Actions against server members are checked against Discord role hierarchy.
+              DexBotX includes setup, moderation, and economy slash commands. Discord permissions control who can invoke each command, and moderation actions are checked against role hierarchy.
             </p>
           </header>
 
@@ -90,7 +156,7 @@ export default function CommandsPage() {
           <section aria-labelledby="dashboard-setup">
             <h2 id="dashboard-setup" className="text-2xl font-semibold">Configure the bot</h2>
             <p className="mt-3 leading-7 text-muted-foreground">
-              Welcome and goodbye messages are configured from the <Link className="text-primary underline underline-offset-4" href="/dashboard">DexBotX dashboard</Link>, not with slash commands. Sign in with Discord, choose a server you can manage, then select the message settings you want to update. Read the <Link className="text-primary underline underline-offset-4" href="/features/welcome-bot">welcome and goodbye guide</Link> for more detail.
+              Use <code>/setup</code> directly in Discord to toggle Welcome, Goodbye, Economy, and Auto Roles, or customize full message templates, cards, and role pricing in the <Link className="text-primary underline underline-offset-4" href="/dashboard">DexBotX dashboard</Link>. Changes sync automatically between Discord and the dashboard. Read the <Link className="text-primary underline underline-offset-4" href="/features/welcome-bot">welcome and goodbye guide</Link> for more detail.
             </p>
           </section>
         </article>

@@ -115,7 +115,10 @@ export class WelcomeService {
         });
       await tx.insert(auditLogs).values({ guildId: guild.id, userId: session.userId, action: `${kind}.update` });
     });
-    await this.cache.invalidate(guild.id);
+    await Promise.all([
+      this.cache.invalidate(guild.id),
+      this.publishSettingsRevision(guild.id),
+    ]);
 
     void this.removeReplacedBackground(guild.id, before, kind, config).catch((err: unknown) => {
       this.logger.warn(`Background prune failed guild=${guild.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -146,12 +149,28 @@ export class WelcomeService {
         });
       await tx.insert(auditLogs).values({ guildId: guild.id, userId: session.userId, action: `${kind}.reset` });
     });
-    await this.cache.invalidate(guild.id);
+    await Promise.all([
+      this.cache.invalidate(guild.id),
+      this.publishSettingsRevision(guild.id),
+    ]);
 
     void this.removeReplacedBackground(guild.id, before, kind, config).catch((err: unknown) => {
       this.logger.warn(`Background prune failed guild=${guild.id}: ${err instanceof Error ? err.message : String(err)}`);
     });
     return { config, imageKey: config.image.enabled ? createCardKey(config.image, session.avatarHash, guild.bannerHash) : null };
+  }
+
+  private async publishSettingsRevision(guildId: string): Promise<void> {
+    if (typeof this.redis.client.incr !== 'function' || typeof this.redis.client.publish !== 'function') return;
+    try {
+      const rev = await this.redis.client.incr(`guild:${guildId}:rev`);
+      await this.redis.client.publish(
+        `guild:${guildId}:events`,
+        JSON.stringify({ type: 'updated', guildId, kind: 'settings', data: {}, rev }),
+      );
+    } catch (err) {
+      this.logger.warn(`Failed to publish welcome settings revision for ${guildId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private async removeReplacedBackground(

@@ -16,36 +16,74 @@ export class RedisService implements OnApplicationShutdown {
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {
     this.role = process.env.DEXBOTX_PROCESS_ROLE ?? (process.env.SHARD_ID ? `shard${process.env.SHARD_ID}` : 'api');
-    this.client = this.connect(`${this.role}:main`, { maxRetriesPerRequest: this.role === 'worker' ? null : 3 });
-    if (this.config.cacheRedisUrl && this.role === 'api') {
-      this.cacheClient = new Redis(this.config.cacheRedisUrl, {
-        connectionName: `${this.role}:cache`,
-        maxRetriesPerRequest: 3,
-        retryStrategy: (times) => this.retryStrategy(times),
+    this.client = this.connect(this.config.redisUrl, `${this.role}:main`, {
+      maxRetriesPerRequest: this.role === 'worker' ? null : 3,
+    });
+    const cacheUrl = this.config.upRedisUrl ?? this.config.cacheRedisUrl;
+    if (cacheUrl) {
+      this.cacheClient = this.connect(cacheUrl, `${this.role}:cache`, {
+        maxRetriesPerRequest: 2,
+        enableReadyCheck: true,
+        connectTimeout: 5_000,
       });
-      this.cacheClient.on('error', (err) => this.logger.error(`Redis error: ${err.message}`));
     }
-    const expectedConnections = this.role === 'worker' ? 4 : 2;
+    const expectedConnections = (this.role === 'worker' ? 4 : 2) + (this.cacheClient ? 1 : 0);
     this.logger.log(`Redis connections expected: ${expectedConnections} (${this.role})`);
+  }
+
+  /** Dedicated cache-only Redis client (`UP_REDIS_URL`), falling back to the primary client when unset. */
+  get cache(): Redis {
+    return this.cacheClient ?? this.client;
+  }
+
+  /** Safe cache read that gracefully returns null if Redis is unreachable. */
+  async cacheGet(key: string): Promise<string | null> {
+    try {
+      return await this.cache.get(key);
+    } catch (err) {
+      this.logger.warn(`Cache GET failed (${key}): ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }
+
+  /** Safe cache write that logs and continues if Redis is unreachable. */
+  async cacheSet(key: string, value: string, ttlSeconds: number): Promise<void> {
+    try {
+      await this.cache.set(key, value, 'EX', Math.max(1, Math.floor(ttlSeconds)));
+    } catch (err) {
+      this.logger.warn(`Cache SET failed (${key}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Safe cache delete that logs and continues if Redis is unreachable. */
+  async cacheDel(...keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    try {
+      await this.cache.del(...keys);
+    } catch (err) {
+      this.logger.warn(`Cache DEL failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private retryStrategy(times: number): number {
     return Math.min(100 * 2 ** Math.min(times - 1, 7), 10_000);
   }
 
-  private connect(connectionName: string, options: RedisOptions): Redis {
-    const redis = new Redis(this.config.redisUrl, {
+  private connect(url: string, connectionName: string, options: RedisOptions): Redis {
+    const tls = url.startsWith('rediss://') ? {} : undefined;
+    const redis = new Redis(url, {
       ...options,
+      ...(tls ? { tls } : {}),
       connectionName,
       retryStrategy: (times) => this.retryStrategy(times),
     });
-    redis.on('error', (err) => this.logger.error(`Redis error: ${err.message}`));
+    redis.on('error', (err) => this.logger.error(`Redis error (${connectionName}): ${err.message}`));
     return redis;
   }
 
   private getSubscriber(): Redis {
     if (!this.subscriber) {
-      this.subscriber = this.connect(`${this.role}:sub`, { maxRetriesPerRequest: 3 });
+      this.subscriber = this.connect(this.config.redisUrl, `${this.role}:sub`, { maxRetriesPerRequest: 3 });
       this.subscriber.on('message', (channel, message) => this.dispatch(this.channelHandlers, channel, channel, message));
       this.subscriber.on('pmessage', (pattern, channel, message) =>
         this.dispatch(this.patternHandlers, pattern, channel, message),

@@ -36,13 +36,13 @@ import { roleSafetyReason } from '../economy/economy-safety';
 import { formatCurrency } from '../economy/economy-format';
 import { sanitizeCustomTitle } from '../economy/economy-format';
 import { EconomyMessageService } from '../economy/economy-message.service';
+import { ECONOMY_MESSAGES } from '../default/messages';
 
 const RESET_CONFIRMATION_TTL_SECONDS = 300;
 const EPHEMERAL_REPLY_TTL_MS = 60_000;
-const GENERIC_ROB_REFUSAL = 'That member cannot be robbed right now. Try another member.';
 const CUSTOM_TITLE_ITEM_EMOJI = '🏷️';
 const TEST_CHEAT_AMOUNT = 5000;
-const TEST_CHEAT_USER_ID = '1459142692356362303';
+const LEADERBOARD_CACHE_TTL_SECONDS = 30;
 
 type EconomyReplyInteraction =
   | ChatInputCommandInteraction
@@ -67,9 +67,9 @@ export class EconomyCommandService {
   ) {}
 
   async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
-    if (interaction.commandName !== 'buy') return;
-    const items = await this.database.db.select({ name: shopItems.name }).from(shopItems)
-      .where(and(eq(shopItems.guildId, interaction.guildId!), eq(shopItems.enabled, true)));
+    if (interaction.commandName !== 'buy' || !interaction.guildId) return;
+    const cachedItems = await this.setup.getItems(interaction.guildId);
+    const items = cachedItems.filter((item) => item.enabled);
     const query = interaction.options.getFocused().toLowerCase();
     await interaction.respond(items
       .filter((item) => item.name.toLowerCase().includes(query))
@@ -81,7 +81,7 @@ export class EconomyCommandService {
     const memberCommands = new Set(['reward', 'balance', 'shop', 'store', 'buy', 'gift', 'senddex', 'get5kdex', 'robuser', 'leaderboard']);
     if (interaction.commandName !== 'buy') await this.deferEphemeralReply(interaction);
     if (!interaction.guild) {
-      await this.replyEphemeral(interaction, 'Economy commands are only available in a server.');
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.commandsServerOnly);
       return;
     }
     const guildId = interaction.guild.id;
@@ -90,7 +90,7 @@ export class EconomyCommandService {
     const state = economy?.state;
 
     if (state?.channels.commands && interaction.channelId !== state.channels.commands) {
-      await this.replyEphemeral(interaction, `Please use this in <#${state.channels.commands}>.`);
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.useCommandsChannel(state.channels.commands));
       return;
     }
 
@@ -101,11 +101,11 @@ export class EconomyCommandService {
 
     if (memberCommands.has(interaction.commandName)) {
       if (!state?.enabled) {
-        await this.replyEphemeral(interaction, 'The economy is not enabled in this server.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.disabled);
         return;
       }
       if (state.paused) {
-        await this.replyEphemeral(interaction, 'The economy is paused.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.paused);
         return;
       }
       const cooldown = await this.redis.client.set(
@@ -116,7 +116,7 @@ export class EconomyCommandService {
         'NX',
       );
       if (cooldown !== 'OK') {
-        await this.replyEphemeral(interaction, 'Please wait a moment before using the economy again.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.cooldown);
         return;
       }
     }
@@ -158,7 +158,7 @@ export class EconomyCommandService {
     const customTitleItemId = this.customTitleButtonItemId(interaction);
     if (customTitleItemId !== null) {
       if (!interaction.guild) {
-        await this.replyEphemeral(interaction, 'Economy purchases are only available in a server.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.purchasesServerOnly);
         return;
       }
       await interaction.showModal(this.customTitleModal(customTitleItemId));
@@ -169,7 +169,7 @@ export class EconomyCommandService {
       || ['economy:balance', 'economy:reward', 'economy:shop'].includes(interaction.customId);
     if (isMemberAction) {
       if (!interaction.guild) {
-        await this.replyEphemeral(interaction, 'Economy actions are only available in a server.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.actionsServerOnly);
         return;
       }
       const unavailable = await this.memberActionUnavailable(interaction.guild.id);
@@ -187,18 +187,18 @@ export class EconomyCommandService {
       if (!/^\d{17,20}$/.test(userId ?? '') || !/^\d{17,20}$/.test(requesterId ?? '')
         || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token ?? '')
         || !interaction.guild) {
-        await interaction.editReply('The reset confirmation is invalid.');
+        await interaction.editReply(ECONOMY_MESSAGES.reset.invalid);
         return;
       }
       const authorized = interaction.guild.ownerId === interaction.user.id
         || (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ?? false);
       if (interaction.user.id !== requesterId || !authorized) {
-        await interaction.editReply('Only the authorized requester can confirm this wallet reset.');
+        await interaction.editReply(ECONOMY_MESSAGES.reset.unauthorized);
         return;
       }
       const confirmationKey = this.resetConfirmationKey(interaction.guild.id, userId, requesterId, token);
       if (await this.redis.client.getdel(confirmationKey) !== requesterId) {
-        await interaction.editReply('The reset confirmation is invalid or has expired.');
+        await interaction.editReply(ECONOMY_MESSAGES.reset.expired);
         return;
       }
       await this.database.db.update(economyWallets).set({
@@ -217,7 +217,7 @@ export class EconomyCommandService {
         action: 'economy.admin.reset',
         after: { userId },
       });
-      await interaction.editReply(`Reset <@${userId}>’s economy wallet.`);
+      await interaction.editReply(ECONOMY_MESSAGES.reset.completed(userId));
       return;
     }
     if (interaction.customId === 'economy:balance') {
@@ -264,15 +264,15 @@ export class EconomyCommandService {
       const targetId = interaction.values[0];
       const selectedUser = interaction.users.get(targetId);
       if (!/^\d{17,20}$/.test(targetId) || targetId === interaction.user.id || !selectedUser || selectedUser.bot) {
-        await this.replyEphemeral(interaction, 'Choose a valid member who is not yourself.');
+        await this.replyEphemeral(interaction, ECONOMY_MESSAGES.bounty.invalidTarget);
         return;
       }
       const modal = new ModalBuilder()
         .setCustomId(`economy:bounty-buy-amount:${targetId}`)
-        .setTitle('Bounty reward');
+        .setTitle(ECONOMY_MESSAGES.bounty.title);
       const amount = new TextInputBuilder()
         .setCustomId('amount')
-        .setLabel('Bounty amount')
+        .setLabel(ECONOMY_MESSAGES.bounty.amountLabel)
         .setStyle(TextInputStyle.Short)
         .setRequired(true);
       modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amount));
@@ -284,15 +284,15 @@ export class EconomyCommandService {
     const targetId = interaction.values[0];
     const selectedUser = interaction.users.get(targetId);
     if (!/^\d{17,20}$/.test(targetId) || targetId === interaction.user.id || !selectedUser || selectedUser.bot) {
-      await this.replyEphemeral(interaction, 'Choose a valid member who is not yourself.');
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.bounty.invalidTarget);
       return;
     }
     const modal = new ModalBuilder()
       .setCustomId(`economy:bounty-amount:${targetId}`)
-      .setTitle('Bounty reward');
+      .setTitle(ECONOMY_MESSAGES.bounty.title);
     const amount = new TextInputBuilder()
       .setCustomId('amount')
-      .setLabel('Bounty amount')
+      .setLabel(ECONOMY_MESSAGES.bounty.amountLabel)
       .setStyle(TextInputStyle.Short)
       .setRequired(true);
     modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(amount));
@@ -312,54 +312,67 @@ export class EconomyCommandService {
       const raw = interaction.fields.getTextInputValue('title');
       const title = sanitizeCustomTitle(raw);
       if (!title) {
-        await interaction.editReply('Enter a title that contains usable text.');
-        return;
-      }
-      const item = await this.database.db.select().from(shopItems)
-        .where(and(eq(shopItems.guildId, interaction.guild.id), eq(shopItems.itemId, itemId), eq(shopItems.enabled, true))).limit(1);
-      if (!item[0]) {
-        await interaction.editReply('That item is not available.');
-        return;
-      }
-      if (item[0].kind !== 'custom_title') {
-        await interaction.editReply('That item is not a custom title.');
-        return;
-      }
-      if (item[0].stock !== null && item[0].stock <= 0) {
-        await interaction.editReply('That item is out of stock.');
-        return;
-      }
-      const wallet = await this.wallet.getOrCreateWallet(interaction.guild.id, interaction.user.id);
-      if (wallet.balance < item[0].price) {
-        await interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item[0].name}** (costs ${formatCurrency(item[0].price, settings)}, you have ${formatCurrency(wallet.balance, settings)}).`);
+        await interaction.editReply(ECONOMY_MESSAGES.purchase.enterTitle);
         return;
       }
       try {
-        await this.wallet.removeCoins(interaction.guild.id, interaction.user.id, item[0].price, 0, 'purchase', item[0].name);
+        await this.wallet.withTransaction(async (tx) => {
+          const locked = await tx.select().from(shopItems)
+            .where(and(eq(shopItems.guildId, interaction.guild!.id), eq(shopItems.itemId, itemId), eq(shopItems.enabled, true)))
+            .for('update').limit(1);
+          const currentItem = locked[0];
+          if (!currentItem) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+          if (currentItem.kind !== 'custom_title') throw new BadRequestException(ECONOMY_MESSAGES.purchase.customTitleInvalid);
+          if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
+
+          await tx.insert(economyWallets).values({ guildId: interaction.guild!.id, userId: interaction.user.id, balance: 0 }).onConflictDoNothing();
+          const charged = await tx.update(economyWallets).set({
+            balance: sql`${economyWallets.balance} - ${currentItem.price}`,
+            customTitle: title,
+            updatedAt: new Date(),
+          }).where(and(
+            eq(economyWallets.guildId, interaction.guild!.id),
+            eq(economyWallets.userId, interaction.user.id),
+            sql`${economyWallets.balance} >= ${currentItem.price}`,
+          )).returning();
+          if (!charged[0]) {
+            throw new InsufficientCoinsError(ECONOMY_MESSAGES.purchase.insufficientCurrency(settings.currencyName, currentItem.name));
+          }
+          if (currentItem.stock !== null) {
+            const stocked = await tx.update(shopItems).set({ stock: sql`${shopItems.stock} - 1` })
+              .where(and(eq(shopItems.guildId, interaction.guild!.id), eq(shopItems.itemId, currentItem.itemId), gt(shopItems.stock, 0)))
+              .returning({ id: shopItems.id });
+            if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
+          }
+          await tx.insert(economyTransactions).values({
+            guildId: interaction.guild!.id,
+            userId: interaction.user.id,
+            type: 'purchase',
+            amount: currentItem.price,
+            note: currentItem.name,
+          });
+          await tx.insert(economyAuditLog).values({
+            guildId: interaction.guild!.id,
+            actorId: interaction.user.id,
+            source: 'command',
+            action: 'economy.custom_title.purchase',
+            after: { title },
+          });
+        });
       } catch (error) {
         if (error instanceof InsufficientCoinsError || error instanceof BadRequestException) {
-          await interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item[0].name}**.`);
+          await interaction.editReply(error.message);
           return;
         }
         throw error;
       }
-      if (item[0].stock !== null) {
-        await this.database.db.update(shopItems).set({ stock: sql`GREATEST(${shopItems.stock} - 1, 0)` })
-          .where(and(eq(shopItems.guildId, interaction.guild.id), eq(shopItems.itemId, item[0].itemId)));
-      }
-      await this.database.db.update(economyWallets).set({ customTitle: title, updatedAt: new Date() })
-        .where(and(eq(economyWallets.guildId, interaction.guild.id), eq(economyWallets.userId, interaction.user.id)));
-      await this.database.db.insert(economyAuditLog).values({
-        guildId: interaction.guild.id,
-        actorId: interaction.user.id,
-        source: 'command',
-        action: 'economy.custom_title.purchase',
-        after: { title },
-      });
       if (settings.announcementEvents.customTitles) {
-        await this.economyMessages.postFeed(interaction.guild.id, `<@${interaction.user.id}> set a Custom Title.`);
+        await this.economyMessages.postFeed(
+          interaction.guild.id,
+          ECONOMY_MESSAGES.announcements.customTitle(interaction.user.id),
+        );
       }
-      await interaction.editReply(`Custom Title set: ${title}`);
+      await interaction.editReply(ECONOMY_MESSAGES.purchase.customTitleSet(title));
       return;
     }
     if (interaction.customId.startsWith('economy:bounty-buy-amount:') && interaction.guild) {
@@ -373,18 +386,21 @@ export class EconomyCommandService {
       const amount = Number(interaction.fields.getTextInputValue('amount').trim());
       const settings = (await this.setup.get(interaction.guild.id))?.settings ?? defaultEconomySettings();
       if (!/^\d{17,20}$/.test(targetId) || targetId === interaction.user.id) {
-        await interaction.editReply('Choose a valid member who is not yourself.');
+        await interaction.editReply(ECONOMY_MESSAGES.bounty.invalidTarget);
         return;
       }
       if (!Number.isSafeInteger(amount) || amount < settings.bountyMin || amount > settings.bountyMax) {
-        await interaction.editReply(`Enter a whole number between ${formatCurrency(settings.bountyMin, settings)} and ${formatCurrency(settings.bountyMax, settings)}.`);
+        await interaction.editReply(ECONOMY_MESSAGES.bounty.amountRange(
+          formatCurrency(settings.bountyMin, settings),
+          formatCurrency(settings.bountyMax, settings),
+        ));
         return;
       }
       let placed = false;
       await this.database.db.transaction(async (tx) => {
         const existing = await tx.select({ id: economyBounties.id }).from(economyBounties)
           .where(and(eq(economyBounties.guildId, interaction.guild!.id), eq(economyBounties.targetId, targetId), eq(economyBounties.status, 'active'))).limit(1);
-        if (existing[0]) throw new BadRequestException('There is already an active bounty on that target.');
+        if (existing[0]) throw new BadRequestException(ECONOMY_MESSAGES.bounty.alreadyActive);
         await this.wallet.getOrCreateWallet(interaction.guild!.id, interaction.user.id);
         await tx.select().from(economyWallets)
           .where(and(eq(economyWallets.guildId, interaction.guild!.id), eq(economyWallets.userId, interaction.user.id)))
@@ -397,7 +413,7 @@ export class EconomyCommandService {
           eq(economyWallets.userId, interaction.user.id),
           sql`${economyWallets.balance} >= ${amount + settings.protectionThreshold}`,
         )).returning();
-        if (!updated[0]) throw new BadRequestException('You do not have enough Dex while preserving the protection floor.');
+        if (!updated[0]) throw new BadRequestException(ECONOMY_MESSAGES.bounty.insufficientDexFloor);
         await tx.insert(economyBounties).values({
           guildId: interaction.guild!.id,
           buyerId: interaction.user.id,
@@ -415,10 +431,10 @@ export class EconomyCommandService {
       }).then(() => {
         placed = true;
       }).catch(async (error) => {
-        await interaction.editReply(error instanceof BadRequestException ? error.message : 'Could not place the bounty.');
+        await interaction.editReply(error instanceof BadRequestException ? error.message : ECONOMY_MESSAGES.bounty.failed);
       });
       if (!placed) return;
-      await interaction.editReply(`Held ${formatCurrency(amount, settings)} as a bounty on <@${targetId}>.`);
+      await interaction.editReply(ECONOMY_MESSAGES.bounty.held(formatCurrency(amount, settings), targetId));
       await this.economyMessages.postBountyAnnouncement(interaction.guild.id, amount, targetId);
       return;
     }
@@ -434,14 +450,17 @@ export class EconomyCommandService {
     const amount = Number(raw);
     const settings = (await this.setup.get(interaction.guild.id))?.settings ?? defaultEconomySettings();
     if (!Number.isSafeInteger(amount) || amount < settings.bountyMin || amount > settings.bountyMax) {
-      await interaction.editReply(`Enter a whole number between ${formatCurrency(settings.bountyMin, settings)} and ${formatCurrency(settings.bountyMax, settings)}.`);
+      await interaction.editReply(ECONOMY_MESSAGES.bounty.amountRange(
+        formatCurrency(settings.bountyMin, settings),
+        formatCurrency(settings.bountyMax, settings),
+      ));
       return;
     }
     let placed = false;
     await this.database.db.transaction(async (tx) => {
       const existing = await tx.select({ id: economyBounties.id }).from(economyBounties)
         .where(and(eq(economyBounties.guildId, interaction.guild!.id), eq(economyBounties.targetId, targetId), eq(economyBounties.status, 'active'))).limit(1);
-      if (existing[0]) throw new BadRequestException('There is already an active bounty on that target.');
+      if (existing[0]) throw new BadRequestException(ECONOMY_MESSAGES.bounty.alreadyActive);
       await this.wallet.getOrCreateWallet(interaction.guild!.id, interaction.user.id);
       await tx.select().from(economyWallets)
         .where(and(eq(economyWallets.guildId, interaction.guild!.id), eq(economyWallets.userId, interaction.user.id)))
@@ -454,7 +473,7 @@ export class EconomyCommandService {
         eq(economyWallets.userId, interaction.user.id),
         sql`${economyWallets.balance} >= ${amount + settings.protectionThreshold}`,
       )).returning();
-      if (!updated[0]) throw new BadRequestException(`You do not have enough ${settings.currencyName} while preserving the protection floor.`);
+      if (!updated[0]) throw new BadRequestException(ECONOMY_MESSAGES.bounty.insufficientCurrencyFloor(settings.currencyName));
       await tx.insert(economyBounties).values({
         guildId: interaction.guild!.id,
         buyerId: interaction.user.id,
@@ -472,10 +491,10 @@ export class EconomyCommandService {
     }).then(() => {
       placed = true;
     }).catch(async (error) => {
-      await interaction.editReply(error instanceof BadRequestException ? error.message : 'Could not place the bounty.');
+      await interaction.editReply(error instanceof BadRequestException ? error.message : ECONOMY_MESSAGES.bounty.failed);
     });
     if (!placed) return;
-    await interaction.editReply(`Held ${formatCurrency(amount, settings)} as a bounty on <@${targetId}>.`);
+    await interaction.editReply(ECONOMY_MESSAGES.bounty.held(formatCurrency(amount, settings), targetId));
     await this.economyMessages.postBountyAnnouncement(interaction.guild.id, amount, targetId);
   }
 
@@ -495,7 +514,7 @@ export class EconomyCommandService {
           after: { subcommand: interaction.options.getSubcommand(false) },
         }).catch(() => undefined);
       }
-      return interaction.editReply('Only the server owner or a member with Administrator can use /economy.');
+      return interaction.editReply(ECONOMY_MESSAGES.owner.unauthorized);
     }
     const sub = interaction.options.getSubcommand();
     if (sub === 'on') {
@@ -509,22 +528,26 @@ export class EconomyCommandService {
     }
     if (sub === 'off') {
       await this.setup.disable(guildId, interaction.user.id, 'command');
-      return interaction.editReply('Economy disabled. Data and channels were kept.');
+      return interaction.editReply(ECONOMY_MESSAGES.owner.disabled);
     }
     if (sub === 'pause') {
       await this.setup.pause(guildId, interaction.user.id, 'command');
-      return interaction.editReply('Economy paused.');
+      return interaction.editReply(ECONOMY_MESSAGES.owner.paused);
     }
     if (sub === 'resume') {
       await this.setup.resume(guildId, interaction.user.id, 'command');
-      return interaction.editReply('Economy resumed.');
+      return interaction.editReply(ECONOMY_MESSAGES.owner.resumed);
     }
     if (sub === 'status') {
       const status = await this.setup.status(guildId);
-      return interaction.editReply(`Economy: ${status.enabled ? 'on' : 'off'} · Paused: ${status.paused ? 'yes' : 'no'} · Wallets: ${status.walletCount}`);
+      return interaction.editReply(ECONOMY_MESSAGES.owner.status(
+        status.enabled,
+        status.paused,
+        status.walletCount,
+      ));
     }
     if (sub === 'help') {
-      return interaction.editReply('Use /reward, /balance, /shop or /store, /senddex, /gift, /robuser and /leaderboard. Full rules are posted in economy-rules.');
+      return interaction.editReply(ECONOMY_MESSAGES.owner.help);
     }
     if (sub === 'give' || sub === 'take') {
       const user = interaction.options.getUser('user', true);
@@ -542,8 +565,8 @@ export class EconomyCommandService {
         after: { userId: user.id, amount },
       });
       return interaction.editReply(sub === 'give'
-        ? `Added ${formatCurrency(amount, settings)} to <@${user.id}>.`
-        : `Removed ${formatCurrency(amount, settings)} from <@${user.id}>.`);
+        ? ECONOMY_MESSAGES.owner.added(formatCurrency(amount, settings), user.id)
+        : ECONOMY_MESSAGES.owner.removed(formatCurrency(amount, settings), user.id));
     }
     if (sub === 'reset') {
       const user = interaction.options.getUser('user', true);
@@ -560,11 +583,11 @@ export class EconomyCommandService {
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`economy:reset-confirm:${user.id}:${interaction.user.id}:${token}`)
-          .setLabel('Confirm wallet reset')
+          .setLabel(ECONOMY_MESSAGES.reset.button)
           .setStyle(ButtonStyle.Danger),
       );
       await interaction.editReply({
-        content: `Reset <@${user.id}>’s economy wallet?`,
+        content: ECONOMY_MESSAGES.reset.prompt(user.id),
         components: [row],
       });
       return;
@@ -573,8 +596,8 @@ export class EconomyCommandService {
 
   private async memberActionUnavailable(guildId: string): Promise<string | null> {
     const economy = await this.setup.get(guildId);
-    if (!economy?.state.enabled) return 'The economy is not enabled in this server.';
-    if (economy.state.paused) return 'The economy is paused.';
+    if (!economy?.state.enabled) return ECONOMY_MESSAGES.general.disabled;
+    if (economy.state.paused) return ECONOMY_MESSAGES.general.paused;
     return null;
   }
 
@@ -606,10 +629,10 @@ export class EconomyCommandService {
   private customTitleModal(itemId: string): ModalBuilder {
     const modal = new ModalBuilder()
       .setCustomId(`economy:title-buy:${itemId}`)
-      .setTitle('Choose your custom title');
+      .setTitle(ECONOMY_MESSAGES.customTitle.modalTitle);
     const title = new TextInputBuilder()
       .setCustomId('title')
-      .setLabel('Title (maximum 20 characters)')
+      .setLabel(ECONOMY_MESSAGES.customTitle.label)
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
       .setMaxLength(20);
@@ -681,23 +704,27 @@ export class EconomyCommandService {
     const member = await interaction.guild!.members.fetch(interaction.user.id);
     const accountAge = Date.now() - member.user.createdTimestamp;
     if (accountAge < settings.minAccountAgeDays * 86400_000) {
-      return interaction.editReply(`You will be eligible after ${settings.minAccountAgeDays} account days.`);
+      return interaction.editReply(ECONOMY_MESSAGES.reward.accountEligibility(settings.minAccountAgeDays));
     }
     if (member.joinedTimestamp && Date.now() - member.joinedTimestamp < settings.minServerHours * 3600_000) {
-      return interaction.editReply(`You will be eligible after ${settings.minServerHours} hours in this server.`);
+      return interaction.editReply(ECONOMY_MESSAGES.reward.serverEligibility(settings.minServerHours));
     }
     const result = await this.wallet.claimDaily(guildId, interaction.user.id, settings);
     if (!result.claimed) {
-      return interaction.editReply('You already claimed today.');
+      return interaction.editReply(ECONOMY_MESSAGES.reward.alreadyClaimed);
     }
     try {
       await this.discord.createChannelMessage(commandsChannelId, {
-        content: `<@${interaction.user.id}> claimed ${formatCurrency(result.amount, settings)} with a ${result.streakDay}-day streak.`,
+        content: ECONOMY_MESSAGES.reward.announcement(
+          interaction.user.id,
+          formatCurrency(result.amount, settings),
+          result.streakDay,
+        ),
         allowed_mentions: { parse: [] },
       });
     } catch (error) {
       this.logger.error(`Daily reward announcement failed guild=${guildId}: ${error instanceof Error ? error.message : String(error)}`);
-      await interaction.editReply('Your daily reward was claimed, but its public announcement failed. Please contact a server administrator.');
+      await interaction.editReply(ECONOMY_MESSAGES.reward.announcementFailed);
       return;
     }
     if (
@@ -707,7 +734,7 @@ export class EconomyCommandService {
     ) {
       await this.economyMessages.postFeed(
         guildId,
-        `<@${interaction.user.id}> reached a ${result.streakDay}-day daily streak!`,
+        ECONOMY_MESSAGES.reward.streakMilestone(interaction.user.id, result.streakDay),
       );
     }
     this.cancelEphemeralReplyDeletion(interaction);
@@ -720,10 +747,17 @@ export class EconomyCommandService {
     const wallet = await this.wallet.getOrCreateWallet(guildId, interaction.user.id);
     const economy = await this.setup.get(guildId);
     const settings = economy?.settings ?? defaultEconomySettings();
-    const rankRows = await this.database.db.select({ userId: economyWallets.userId }).from(economyWallets)
-      .where(and(eq(economyWallets.guildId, guildId), eq(economyWallets.leftServer, false)))
-      .orderBy(desc(economyWallets.balance), desc(economyWallets.totalEarned), economyWallets.userId);
-    const rank = rankRows.findIndex((row) => row.userId === interaction.user.id) + 1;
+    const aheadRows = wallet.leftServer
+      ? []
+      : await this.database.db
+          .select({ ahead: sql<number>`count(*)::int` })
+          .from(economyWallets)
+          .where(and(
+            eq(economyWallets.guildId, guildId),
+            eq(economyWallets.leftServer, false),
+            sql`(${economyWallets.balance} > ${wallet.balance} OR (${economyWallets.balance} = ${wallet.balance} AND ${economyWallets.totalEarned} > ${wallet.totalEarned}) OR (${economyWallets.balance} = ${wallet.balance} AND ${economyWallets.totalEarned} = ${wallet.totalEarned} AND ${economyWallets.userId} < ${wallet.userId}))`,
+          ));
+    const rank = wallet.leftServer ? 0 : (aheadRows[0]?.ahead ?? 0) + 1;
     const tools = await this.database.db.select({ id: walletEffects.id }).from(walletEffects)
       .where(and(
         eq(walletEffects.guildId, guildId),
@@ -731,27 +765,33 @@ export class EconomyCommandService {
         eq(walletEffects.type, 'rob_tool'),
         sql`${walletEffects.remainingWindows} > 0`,
       ));
-    return interaction.editReply(
-      `Balance: ${formatCurrency(wallet.balance, settings)} · Rank: ${rank || 'unranked'} · Streak: ${wallet.streakDay} · Robbingusertool: ${tools.length}`,
-    );
+    return interaction.editReply(ECONOMY_MESSAGES.balance(
+      formatCurrency(wallet.balance, settings),
+      rank || 'unranked',
+      wallet.streakDay,
+      tools.length,
+    ));
   }
 
   private async handleShop(interaction: ChatInputCommandInteraction, guildId: string) {
     const items = await this.database.db.select().from(shopItems)
       .where(and(eq(shopItems.guildId, guildId), eq(shopItems.enabled, true))).orderBy(shopItems.sortOrder);
-    if (!items.length) return interaction.editReply('The economy store is empty.');
+    if (!items.length) return interaction.editReply(ECONOMY_MESSAGES.store.empty);
     const settings = (await this.setup.get(guildId))?.settings ?? defaultEconomySettings();
     const lines = items.map((item) => {
-      const stockLabel = item.stock !== null ? ` (${item.stock} left)` : '';
-      const desc = item.description ? ` — ${item.description}` : '';
-      return `**${item.name}** — \`${formatCurrency(item.price, settings)}\`${stockLabel}${desc}`;
+      return ECONOMY_MESSAGES.store.shopItemLine(
+        item.name,
+        formatCurrency(item.price, settings),
+        item.stock,
+        item.description,
+      );
     });
     return interaction.editReply({
       embeds: [{
-        title: `${settings.economyName} | Store`,
+        title: ECONOMY_MESSAGES.store.title(settings.economyName),
         description: lines.join('\n').slice(0, 4096),
         color: 0x5865f2,
-        footer: { text: 'Use /buy <item> or the store channel buttons to purchase.' },
+        footer: { text: ECONOMY_MESSAGES.store.embedFooter },
       }],
     });
   }
@@ -761,24 +801,24 @@ export class EconomyCommandService {
     itemId: string,
   ): Promise<void> {
     if (!interaction.guild) {
-      await this.replyEphemeral(interaction, 'Economy purchases are only available in a server.');
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.general.purchasesServerOnly);
       return;
     }
     const guildId = interaction.guild.id;
     const item = await this.database.db.select().from(shopItems)
       .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, itemId), eq(shopItems.enabled, true))).limit(1);
     if (!item[0]) {
-      await this.replyEphemeral(interaction, 'That item is not available.');
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.purchase.itemUnavailable);
       return;
     }
     if (item[0].stock !== null && item[0].stock <= 0) {
-      await this.replyEphemeral(interaction, 'That item is out of stock.');
+      await this.replyEphemeral(interaction, ECONOMY_MESSAGES.purchase.outOfStock);
       return;
     }
     const settings = (await this.setup.get(guildId))?.settings ?? defaultEconomySettings();
     if (item[0].kind === 'custom_title') {
       if (interaction.deferred || interaction.replied) {
-        await interaction.editReply('This store button is outdated. Please refresh the store and try again.');
+        await interaction.editReply(ECONOMY_MESSAGES.store.staleButton);
         return;
       }
       await interaction.showModal(this.customTitleModal(item[0].itemId));
@@ -788,12 +828,16 @@ export class EconomyCommandService {
     if (item[0].kind === 'rob_tool') {
       try {
         const purchased = await this.wallet.purchaseRobbingTool(guildId, interaction.user.id, item[0].itemId);
-        await interaction.editReply(
-          `Purchased ${purchased.name} for ${formatCurrency(purchased.price, settings)}. It is consumed only after a successful robbery.`,
-        );
+        await interaction.editReply(ECONOMY_MESSAGES.purchase.robToolSuccess(
+          purchased.name,
+          formatCurrency(purchased.price, settings),
+        ));
       } catch (error) {
         if (error instanceof InsufficientCoinsError) {
-          await interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item[0].name}**.`);
+          await interaction.editReply(ECONOMY_MESSAGES.purchase.insufficientCurrency(
+            settings.currencyName,
+            item[0].name,
+          ));
           return;
         }
         if (!(error instanceof BadRequestException)) throw error;
@@ -809,18 +853,18 @@ export class EconomyCommandService {
       const activeShield = await this.database.db.select({ id: walletEffects.id }).from(walletEffects)
         .where(and(eq(walletEffects.guildId, guildId), eq(walletEffects.userId, interaction.user.id), eq(walletEffects.type, 'shield'), sql`${walletEffects.remainingWindows} > 0`)).limit(1);
       if (activeShield[0]) {
-        await interaction.editReply('You already have an active Shield.');
+        await interaction.editReply(ECONOMY_MESSAGES.purchase.alreadyHaveShield);
         return;
       }
     }
     if (item[0].kind === 'bounty') {
       const select = new UserSelectMenuBuilder()
         .setCustomId(`economy:bounty-buy:${item[0].itemId}`)
-        .setPlaceholder('Choose the bounty target')
+        .setPlaceholder(ECONOMY_MESSAGES.bounty.selectPlaceholder)
         .setMinValues(1)
         .setMaxValues(1);
       await interaction.editReply({
-        content: 'Choose the member who should carry the bounty.',
+        content: ECONOMY_MESSAGES.bounty.selectPrompt,
         components: [new ActionRowBuilder<UserSelectMenuBuilder>().addComponents(select)],
       });
       return;
@@ -835,9 +879,18 @@ export class EconomyCommandService {
           .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, item[0].itemId), eq(shopItems.enabled, true)))
           .for('update').limit(1);
         const currentItem = locked[0];
-        if (!currentItem) throw new BadRequestException('That item is not available.');
-        if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException('That item is out of stock.');
+        if (!currentItem) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+        if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
         await tx.insert(economyWallets).values({ guildId, userId: interaction.user.id, balance: 0 }).onConflictDoNothing();
+        await tx.select({ userId: economyWallets.userId }).from(economyWallets)
+          .where(and(eq(economyWallets.guildId, guildId), eq(economyWallets.userId, interaction.user.id)))
+          .for('update');
+        if (currentItem.kind === 'shield') {
+          const existingShield = await tx.select({ id: walletEffects.id }).from(walletEffects)
+            .where(and(eq(walletEffects.guildId, guildId), eq(walletEffects.userId, interaction.user.id), eq(walletEffects.type, 'shield'), gt(walletEffects.remainingWindows, 0)))
+            .limit(1);
+          if (existingShield[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.alreadyHaveShield);
+        }
         const charged = await tx.update(economyWallets).set({
           balance: sql`${economyWallets.balance} - ${currentItem.price}`,
           updatedAt: new Date(),
@@ -846,12 +899,16 @@ export class EconomyCommandService {
           eq(economyWallets.userId, interaction.user.id),
           sql`${economyWallets.balance} >= ${currentItem.price}`,
         )).returning();
-        if (!charged[0]) throw new InsufficientCoinsError(`You do not have enough ${settings.currencyName} to purchase **${currentItem.name}**.`);
+        if (!charged[0]) {
+          throw new InsufficientCoinsError(
+            ECONOMY_MESSAGES.purchase.insufficientCurrency(settings.currencyName, currentItem.name),
+          );
+        }
         if (currentItem.stock !== null) {
           const stocked = await tx.update(shopItems).set({ stock: sql`${shopItems.stock} - 1` })
             .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, currentItem.itemId), gt(shopItems.stock, 0)))
             .returning({ id: shopItems.id });
-          if (!stocked[0]) throw new BadRequestException('That item is out of stock.');
+          if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
         }
         await tx.insert(economyTransactions).values({
           guildId, userId: interaction.user.id, type: 'purchase', amount: currentItem.price, note: currentItem.name,
@@ -883,22 +940,27 @@ export class EconomyCommandService {
       await interaction.editReply(error.message);
       return;
     }
-    await interaction.editReply(`Purchased ${item[0].name}.`);
+    await interaction.editReply(ECONOMY_MESSAGES.purchase.itemSuccess(item[0].name));
   }
 
   private async handleBuy(interaction: ChatInputCommandInteraction, guildId: string, settings: ReturnType<typeof defaultEconomySettings>) {
     const name = interaction.options.getString('item', true);
     const item = await this.database.db.select().from(shopItems)
       .where(and(eq(shopItems.guildId, guildId), eq(shopItems.name, name), eq(shopItems.enabled, true))).limit(1);
-    if (!item[0]) return this.replyEphemeral(interaction, 'That item is not available.');
+    if (!item[0]) return this.replyEphemeral(interaction, ECONOMY_MESSAGES.purchase.itemUnavailable);
     if (item[0].stock !== null && item[0].stock <= 0) {
-      return this.replyEphemeral(interaction, 'That item is out of stock.');
+      return this.replyEphemeral(interaction, ECONOMY_MESSAGES.purchase.outOfStock);
     }
     const wallet = await this.wallet.getOrCreateWallet(guildId, interaction.user.id);
     if (wallet.balance < item[0].price) {
       return this.replyEphemeral(
         interaction,
-        `You do not have enough ${settings.currencyName} to purchase **${item[0].name}** (costs ${formatCurrency(item[0].price, settings)}, you have ${formatCurrency(wallet.balance, settings)}).`,
+        ECONOMY_MESSAGES.purchase.insufficientWithBalance(
+          settings.currencyName,
+          item[0].name,
+          formatCurrency(item[0].price, settings),
+          formatCurrency(wallet.balance, settings),
+        ),
       );
     }
     if (item[0].kind === 'custom_title') {
@@ -909,12 +971,16 @@ export class EconomyCommandService {
     if (item[0].kind === 'rob_tool') {
       try {
         const purchased = await this.wallet.purchaseRobbingTool(guildId, interaction.user.id, item[0].itemId);
-        return interaction.editReply(
-          `Purchased ${purchased.name} for ${formatCurrency(purchased.price, settings)}. It is consumed only after a successful robbery.`,
-        );
+        return interaction.editReply(ECONOMY_MESSAGES.purchase.robToolSuccess(
+          purchased.name,
+          formatCurrency(purchased.price, settings),
+        ));
       } catch (error) {
         if (error instanceof InsufficientCoinsError) {
-          return interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item[0].name}**.`);
+          return interaction.editReply(ECONOMY_MESSAGES.purchase.insufficientCurrency(
+            settings.currencyName,
+            item[0].name,
+          ));
         }
         if (!(error instanceof BadRequestException)) throw error;
         return interaction.editReply(error.message);
@@ -927,17 +993,17 @@ export class EconomyCommandService {
     if (item[0].kind === 'shield') {
       const activeShield = await this.database.db.select({ id: walletEffects.id }).from(walletEffects)
         .where(and(eq(walletEffects.guildId, guildId), eq(walletEffects.userId, interaction.user.id), eq(walletEffects.type, 'shield'), sql`${walletEffects.remainingWindows} > 0`)).limit(1);
-      if (activeShield[0]) return interaction.editReply('You already have an active Shield.');
+      if (activeShield[0]) return interaction.editReply(ECONOMY_MESSAGES.purchase.alreadyHaveShield);
     }
 
     if (item[0].kind === 'bounty') {
       const select = new UserSelectMenuBuilder()
         .setCustomId(`economy:bounty-buy:${item[0].itemId}`)
-        .setPlaceholder('Choose the bounty target')
+        .setPlaceholder(ECONOMY_MESSAGES.bounty.selectPlaceholder)
         .setMinValues(1)
         .setMaxValues(1);
       await interaction.editReply({
-        content: 'Choose the member who should carry the bounty.',
+        content: ECONOMY_MESSAGES.bounty.selectPrompt,
         components: [new ActionRowBuilder<UserSelectMenuBuilder>().addComponents(select)],
       });
       return;
@@ -953,9 +1019,18 @@ export class EconomyCommandService {
           .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, item[0].itemId), eq(shopItems.enabled, true)))
           .for('update').limit(1);
         const currentItem = locked[0];
-        if (!currentItem) throw new BadRequestException('That item is not available.');
-        if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException('That item is out of stock.');
+        if (!currentItem) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+        if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
         await tx.insert(economyWallets).values({ guildId, userId: interaction.user.id, balance: 0 }).onConflictDoNothing();
+        await tx.select({ userId: economyWallets.userId }).from(economyWallets)
+          .where(and(eq(economyWallets.guildId, guildId), eq(economyWallets.userId, interaction.user.id)))
+          .for('update');
+        if (currentItem.kind === 'shield') {
+          const existingShield = await tx.select({ id: walletEffects.id }).from(walletEffects)
+            .where(and(eq(walletEffects.guildId, guildId), eq(walletEffects.userId, interaction.user.id), eq(walletEffects.type, 'shield'), gt(walletEffects.remainingWindows, 0)))
+            .limit(1);
+          if (existingShield[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.alreadyHaveShield);
+        }
         const charged = await tx.update(economyWallets).set({
           balance: sql`${economyWallets.balance} - ${currentItem.price}`,
           updatedAt: new Date(),
@@ -964,12 +1039,16 @@ export class EconomyCommandService {
           eq(economyWallets.userId, interaction.user.id),
           sql`${economyWallets.balance} >= ${currentItem.price}`,
         )).returning();
-        if (!charged[0]) throw new InsufficientCoinsError(`You do not have enough ${settings.currencyName} to purchase **${currentItem.name}**.`);
+        if (!charged[0]) {
+          throw new InsufficientCoinsError(
+            ECONOMY_MESSAGES.purchase.insufficientCurrency(settings.currencyName, currentItem.name),
+          );
+        }
         if (currentItem.stock !== null) {
           const stocked = await tx.update(shopItems).set({ stock: sql`${shopItems.stock} - 1` })
             .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, currentItem.itemId), gt(shopItems.stock, 0)))
             .returning({ id: shopItems.id });
-          if (!stocked[0]) throw new BadRequestException('That item is out of stock.');
+          if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
         }
         await tx.insert(economyTransactions).values({
           guildId, userId: interaction.user.id, type: 'purchase', amount: currentItem.price, note: currentItem.name,
@@ -1000,13 +1079,13 @@ export class EconomyCommandService {
       if (!(error instanceof BadRequestException)) throw error;
       return interaction.editReply(error.message);
     }
-    return interaction.editReply(`Purchased ${item[0].name}.`);
+    return interaction.editReply(ECONOMY_MESSAGES.purchase.itemSuccess(item[0].name));
   }
 
   private async handleGift(interaction: ChatInputCommandInteraction, guildId: string, settings: ReturnType<typeof defaultEconomySettings>) {
     const receiver = interaction.options.getUser('user', true);
     const amount = interaction.options.getInteger('amount', true);
-    if (receiver.bot) return interaction.editReply('You cannot gift Dex to a bot.');
+    if (receiver.bot) return interaction.editReply(ECONOMY_MESSAGES.transfer.cannotGiftBot);
     const [senderMember, receiverMember] = await Promise.all([
       interaction.guild!.members.fetch(interaction.user.id),
       interaction.guild!.members.fetch(receiver.id),
@@ -1015,7 +1094,9 @@ export class EconomyCommandService {
       if (member.joinedTimestamp && Date.now() - member.joinedTimestamp < settings.minServerHours * 3600_000) return false;
       return Date.now() - member.user.createdTimestamp >= settings.minAccountAgeDays * 86400_000;
     };
-    if (!eligible(senderMember) || !eligible(receiverMember)) return interaction.editReply('Both members must meet the economy eligibility rules.');
+    if (!eligible(senderMember) || !eligible(receiverMember)) {
+      return interaction.editReply(ECONOMY_MESSAGES.transfer.eligibility);
+    }
     try {
       await this.wallet.gift(guildId, interaction.user.id, receiver.id, amount, settings, true);
     } catch (error) {
@@ -1023,9 +1104,19 @@ export class EconomyCommandService {
       throw error;
     }
     if (settings.announcementEvents.gifts) {
-      await this.economyMessages.postFeed(guildId, `<@${interaction.user.id}> gifted ${formatCurrency(amount, settings)} to <@${receiver.id}>.`);
+      await this.economyMessages.postFeed(
+        guildId,
+        ECONOMY_MESSAGES.announcements.gift(
+          interaction.user.id,
+          formatCurrency(amount, settings),
+          receiver.id,
+        ),
+      );
     }
-    return interaction.editReply(`Gifted ${formatCurrency(amount, settings)} to <@${receiver.id}>.`);
+    return interaction.editReply(ECONOMY_MESSAGES.transfer.giftSuccess(
+      formatCurrency(amount, settings),
+      receiver.id,
+    ));
   }
 
   private async handleSendDex(
@@ -1036,10 +1127,16 @@ export class EconomyCommandService {
     const receiver = interaction.options.getUser('user', true);
     const amount = interaction.options.getInteger('amount', true);
     if (receiver.id === interaction.user.id) {
-      return interaction.editReply('You cannot send Dex to yourself.');
+      return interaction.editReply(ECONOMY_MESSAGES.transfer.cannotSendToSelf);
     }
     if (receiver.bot) {
-      return interaction.editReply('You cannot send Dex to a bot.');
+      return interaction.editReply(ECONOMY_MESSAGES.transfer.cannotSendToBot);
+    }
+    if (typeof interaction.guild?.members?.fetch === 'function') {
+      const receiverMember = await interaction.guild.members.fetch(receiver.id).catch(() => null);
+      if (!receiverMember) {
+        return interaction.editReply(ECONOMY_MESSAGES.transfer.eligibility);
+      }
     }
     try {
       const result = await this.wallet.sendDex(guildId, interaction.user.id, receiver.id, amount);
@@ -1051,9 +1148,11 @@ export class EconomyCommandService {
           amount,
         });
       }
-      return interaction.editReply(
-        `Sent ${formatCurrency(amount, settings)} from your vault to <@${receiver.id}>. Your remaining vault balance: ${formatCurrency(result.senderBalance, settings)}.`,
-      );
+      return interaction.editReply(ECONOMY_MESSAGES.transfer.sendSuccess(
+        formatCurrency(amount, settings),
+        receiver.id,
+        formatCurrency(result.senderBalance, settings),
+      ));
     } catch (error) {
       if (error instanceof BadRequestException) return interaction.editReply(error.message);
       throw error;
@@ -1065,8 +1164,9 @@ export class EconomyCommandService {
     guildId: string,
     settings: ReturnType<typeof defaultEconomySettings>,
   ) {
-    if (interaction.user.id !== TEST_CHEAT_USER_ID) {
-      return interaction.editReply('This testing command is not available to this account.');
+    const allowedCheatUserId = process.env.ECONOMY_TEST_CHEAT_USER_ID?.trim();
+    if (!allowedCheatUserId || interaction.user.id !== allowedCheatUserId) {
+      return interaction.editReply(ECONOMY_MESSAGES.test.unavailable);
     }
     const updated = await this.wallet.addCoins(
       guildId,
@@ -1076,9 +1176,10 @@ export class EconomyCommandService {
       'Testing /get5kdex',
       interaction.user.id,
     );
-    return interaction.editReply(
-      `Added ${formatCurrency(TEST_CHEAT_AMOUNT, settings)} to your vault. New balance: ${formatCurrency(updated.balance, settings)}.`,
-    );
+    return interaction.editReply(ECONOMY_MESSAGES.test.grant(
+      formatCurrency(TEST_CHEAT_AMOUNT, settings),
+      formatCurrency(updated.balance, settings),
+    ));
   }
 
   private async executeRandomDexPurchase(
@@ -1092,12 +1193,20 @@ export class EconomyCommandService {
       const netLabel = result.net >= 0
         ? `+${formatCurrency(result.net, settings)}`
         : `-${formatCurrency(Math.abs(result.net), settings)}`;
-      await interaction.editReply(
-        `🎲 You opened **${result.name}** for ${formatCurrency(result.price, settings)} and got **${formatCurrency(result.reward, settings)}**! (${netLabel} net · Vault: ${formatCurrency(result.balance, settings)})`,
-      );
+      await interaction.editReply(ECONOMY_MESSAGES.randomDex.result(
+        result.name,
+        formatCurrency(result.price, settings),
+        formatCurrency(result.reward, settings),
+        netLabel,
+        formatCurrency(result.balance, settings),
+      ));
     } catch (error) {
       if (error instanceof InsufficientCoinsError) {
-        await interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item.name}** (costs ${formatCurrency(item.price, settings)}).`);
+        await interaction.editReply(ECONOMY_MESSAGES.purchase.insufficientWithCost(
+          settings.currencyName,
+          item.name,
+          formatCurrency(item.price, settings),
+        ));
         return;
       }
       if (error instanceof BadRequestException) {
@@ -1115,7 +1224,7 @@ export class EconomyCommandService {
     settings: ReturnType<typeof defaultEconomySettings>,
   ): Promise<void> {
     if (!item.roleId) {
-      await interaction.editReply('This role item is unavailable.');
+      await interaction.editReply(ECONOMY_MESSAGES.purchase.roleItemUnavailable);
       return;
     }
     const guild = interaction.guild!;
@@ -1126,33 +1235,70 @@ export class EconomyCommandService {
       this.wallet.getOrCreateWallet(guildId, interaction.user.id),
     ]);
     if (member.roles.cache.has(item.roleId)) {
-      await interaction.editReply('You already own this role.');
+      await interaction.editReply(ECONOMY_MESSAGES.purchase.alreadyOwnRole);
       return;
     }
     if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles) && !botMember.permissions.has(PermissionFlagsBits.Administrator)) {
-      await interaction.editReply('DexBotX is missing the Manage Roles permission to assign this role.');
+      await interaction.editReply(ECONOMY_MESSAGES.purchase.missingManageRoles);
       return;
     }
     const role = roles.find((entry) => entry.id === item.roleId);
     const reason = role
       ? roleSafetyReason(role, guildId, botMember.roles.highest.position, botMember.roles.highest.id)
-      : 'This role no longer exists in this server.';
+      : ECONOMY_MESSAGES.purchase.roleMissing;
     if (!role || reason) {
-      await interaction.editReply(reason ?? 'This role is unavailable.');
+      await interaction.editReply(reason ?? ECONOMY_MESSAGES.purchase.roleUnavailable);
       return;
     }
     if (wallet.balance < item.price) {
       await interaction.editReply(
-        `You do not have enough ${settings.currencyName} to purchase **${item.name}** (costs ${formatCurrency(item.price, settings)}, you have ${formatCurrency(wallet.balance, settings)}).`,
+        ECONOMY_MESSAGES.purchase.insufficientWithBalance(
+          settings.currencyName,
+          item.name,
+          formatCurrency(item.price, settings),
+          formatCurrency(wallet.balance, settings),
+        ),
       );
       return;
     }
 
+    let reservedStock = false;
     try {
-      await this.wallet.removeCoins(guildId, interaction.user.id, item.price, 0, 'purchase', item.name);
+      await this.wallet.withTransaction(async (tx) => {
+        const locked = await tx.select().from(shopItems)
+          .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, item.itemId), eq(shopItems.enabled, true)))
+          .for('update').limit(1);
+        const currentItem = locked[0];
+        if (!currentItem) throw new BadRequestException(ECONOMY_MESSAGES.purchase.itemUnavailable);
+        if (currentItem.stock !== null && currentItem.stock <= 0) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
+        await tx.insert(economyWallets).values({ guildId, userId: interaction.user.id, balance: 0 }).onConflictDoNothing();
+        const charged = await tx.update(economyWallets).set({
+          balance: sql`${economyWallets.balance} - ${currentItem.price}`,
+          updatedAt: new Date(),
+        }).where(and(
+          eq(economyWallets.guildId, guildId),
+          eq(economyWallets.userId, interaction.user.id),
+          sql`${economyWallets.balance} >= ${currentItem.price}`,
+        )).returning();
+        if (!charged[0]) {
+          throw new InsufficientCoinsError(
+            ECONOMY_MESSAGES.purchase.insufficientCurrency(settings.currencyName, currentItem.name),
+          );
+        }
+        if (currentItem.stock !== null) {
+          const stocked = await tx.update(shopItems).set({ stock: sql`${shopItems.stock} - 1` })
+            .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, currentItem.itemId), gt(shopItems.stock, 0)))
+            .returning({ id: shopItems.id });
+          if (!stocked[0]) throw new BadRequestException(ECONOMY_MESSAGES.purchase.outOfStock);
+          reservedStock = true;
+        }
+        await tx.insert(economyTransactions).values({
+          guildId, userId: interaction.user.id, type: 'purchase', amount: currentItem.price, note: currentItem.name,
+        });
+      });
     } catch (error) {
       if (error instanceof InsufficientCoinsError || error instanceof BadRequestException) {
-        await interaction.editReply(`You do not have enough ${settings.currencyName} to purchase **${item.name}**.`);
+        await interaction.editReply(error.message);
         return;
       }
       throw error;
@@ -1162,41 +1308,47 @@ export class EconomyCommandService {
       await member.roles.add(item.roleId, 'DexBotX economy role purchase');
     } catch (error) {
       await this.wallet.addCoins(guildId, interaction.user.id, item.price, 'refund', item.name);
+      if (reservedStock) {
+        await this.database.db.update(shopItems).set({ stock: sql`${shopItems.stock} + 1` })
+          .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, item.itemId)))
+          .catch(() => undefined);
+      }
       this.logger.warn(`Role assign failed guild=${guildId} user=${interaction.user.id} role=${item.roleId}: ${error instanceof Error ? error.message : String(error)}`);
-      await interaction.editReply(
-        `The role could not be assigned due to Discord role hierarchy or permissions. Your ${formatCurrency(item.price, settings)} was refunded.`,
-      );
+      await interaction.editReply(ECONOMY_MESSAGES.purchase.roleAssignmentFailed(
+        formatCurrency(item.price, settings),
+      ));
       return;
     }
-
-    if (item.stock !== null) {
-      await this.database.db.update(shopItems).set({ stock: sql`GREATEST(${shopItems.stock} - 1, 0)` })
-        .where(and(eq(shopItems.guildId, guildId), eq(shopItems.itemId, item.itemId)));
-    }
     if (settings.announcementEvents.rolePurchases) {
-      await this.economyMessages.postFeed(guildId, `<@${interaction.user.id}> purchased ${item.name}.`);
+      await this.economyMessages.postFeed(
+        guildId,
+        ECONOMY_MESSAGES.announcements.rolePurchased(interaction.user.id, item.name),
+      );
     }
-    await interaction.editReply(`Purchased **${item.name}** for ${formatCurrency(item.price, settings)}. The role has been assigned!`);
+    await interaction.editReply(ECONOMY_MESSAGES.purchase.roleSuccess(
+      item.name,
+      formatCurrency(item.price, settings),
+    ));
   }
 
   private async handleSteal(interaction: ChatInputCommandInteraction, guildId: string, settings: ReturnType<typeof defaultEconomySettings>) {
     const target = interaction.options.getUser('user', true);
     const now = new Date();
     if (target.id === interaction.user.id) {
-      await interaction.editReply('You cannot rob yourself.');
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.cannotRobSelf);
       return;
     }
     const botUser = interaction.client.user;
     if (botUser && target.id === botUser.id) {
-      await interaction.editReply('Nice Try, Feel Free To Go Outside and Touch Some Grasss');
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.botTaunt);
       await this.economyMessages.postHeist(
         guildId,
-        `${interaction.user.username} Is trying to Rob ${botUser.username} appricate him gyz 😂`,
+        ECONOMY_MESSAGES.robbery.botHeist(interaction.user.username, botUser.username),
       );
       return;
     }
     if (target.bot) {
-      await interaction.editReply(GENERIC_ROB_REFUSAL);
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.genericRefusal);
       return;
     }
 
@@ -1205,7 +1357,7 @@ export class EconomyCommandService {
       interaction.guild!.members.fetch(target.id).catch(() => null),
     ]);
     if (!thiefMember || !victimMember) {
-      await interaction.editReply(GENERIC_ROB_REFUSAL);
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.genericRefusal);
       return;
     }
     const prerequisiteStatus = await this.wallet.checkRobAttemptPrerequisites(
@@ -1214,12 +1366,12 @@ export class EconomyCommandService {
       interaction.id,
     );
     if (prerequisiteStatus === 'already_processed') {
-      await interaction.editReply('This robbery attempt has already been processed.');
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.alreadyProcessed);
       return;
     }
     if (prerequisiteStatus === 'missing_tool') {
       await interaction.editReply(
-        'You do not have a Robbingusertool. Buy one from /shop or #store before robbing; it is consumed only after a successful robbery.',
+        ECONOMY_MESSAGES.robbery.missingTool,
       );
       return;
     }
@@ -1228,35 +1380,42 @@ export class EconomyCommandService {
       || (thiefMember.joinedTimestamp && now.getTime() - thiefMember.joinedTimestamp < settings.minServerHours * 3600_000)
     ) {
       await interaction.editReply(
-        `You are not eligible to rob yet. Your account must be at least ${settings.minAccountAgeDays} days old, and you must have been in this server for ${settings.minServerHours} hours.`,
+        ECONOMY_MESSAGES.robbery.eligibility(settings.minAccountAgeDays, settings.minServerHours),
       );
       return;
     }
     const result = await this.wallet.rob(guildId, interaction.user.id, target.id, settings, interaction.id, now);
     if (result.status === 'missing_tool') {
       await interaction.editReply(
-        'You do not have a Robbingusertool. Buy one from /shop or #store before robbing; it is consumed only after a successful robbery.',
+        ECONOMY_MESSAGES.robbery.missingTool,
       );
       return;
     }
     if (result.status === 'already_processed') {
-      await interaction.editReply('This robbery attempt has already been processed.');
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.alreadyProcessed);
       return;
     }
     if (result.status === 'decoy') {
-      await interaction.editReply('A Decoy blocked the robbery. You got nothing, and your Robbingusertool was not consumed.');
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.decoy);
       return;
     }
     if (result.status !== 'success') {
-      await interaction.editReply(GENERIC_ROB_REFUSAL);
+      await interaction.editReply(ECONOMY_MESSAGES.robbery.genericRefusal);
       return;
     }
 
-    await interaction.editReply(
-      `You robbed ${formatCurrency(result.amount, settings)}${result.bountyPaid ? ` and claimed a ${formatCurrency(result.bountyPaid, settings)} bounty` : ''}. Your Robbingusertool was used up.`,
-    );
+    const bountyPaid = result.bountyPaid ? formatCurrency(result.bountyPaid, settings) : '';
+    await interaction.editReply(ECONOMY_MESSAGES.robbery.success(
+      formatCurrency(result.amount, settings),
+      bountyPaid,
+    ));
     const totalRobbed = result.amount + result.bountyPaid;
-    const stealText = `<@${interaction.user.id}> robbed <@${target.id}> for ${formatCurrency(result.amount, settings)}${result.bountyPaid ? ` and claimed a ${formatCurrency(result.bountyPaid, settings)} bounty` : ''}.`;
+    const stealText = ECONOMY_MESSAGES.robbery.publicSuccess(
+      interaction.user.id,
+      target.id,
+      formatCurrency(result.amount, settings),
+      bountyPaid,
+    );
     const announcements = [
       this.economyMessages.postHeist(
         guildId,
@@ -1282,13 +1441,29 @@ export class EconomyCommandService {
   }
 
   private async handleLeaderboard(interaction: ChatInputCommandInteraction, guildId: string) {
-    const rows = await this.database.db.select({ userId: economyWallets.userId, balance: economyWallets.balance })
-      .from(economyWallets)
-      .where(and(eq(economyWallets.guildId, guildId), eq(economyWallets.leftServer, false)))
-      .orderBy(desc(economyWallets.balance), desc(economyWallets.totalEarned), economyWallets.userId)
-      .limit(10);
-    if (!rows.length) return interaction.editReply('No economy wallets yet.');
+    const cacheKey = `economy:leaderboard:${guildId}`;
+    const cacheClient = this.redis.cache ?? this.redis.client;
+    let rows: Array<{ userId: string; balance: number }> | null = null;
+    try {
+      const cached = await cacheClient.get(cacheKey);
+      if (cached) rows = JSON.parse(cached) as Array<{ userId: string; balance: number }>;
+    } catch {
+      rows = null;
+    }
+    if (!rows) {
+      rows = await this.database.db.select({ userId: economyWallets.userId, balance: economyWallets.balance })
+        .from(economyWallets)
+        .where(and(eq(economyWallets.guildId, guildId), eq(economyWallets.leftServer, false)))
+        .orderBy(desc(economyWallets.balance), desc(economyWallets.totalEarned), economyWallets.userId)
+        .limit(10);
+      await cacheClient.set(cacheKey, JSON.stringify(rows), 'EX', LEADERBOARD_CACHE_TTL_SECONDS).catch(() => undefined);
+    }
+    if (!rows.length) return interaction.editReply(ECONOMY_MESSAGES.store.noWallets);
     const settings = (await this.setup.get(guildId))?.settings ?? defaultEconomySettings();
-    return interaction.editReply(rows.map((row, index) => `${index + 1}. <@${row.userId}> — ${formatCurrency(row.balance, settings)}`).join('\n'));
+    return interaction.editReply(rows.map((row, index) => ECONOMY_MESSAGES.leaderboardRow(
+      index + 1,
+      row.userId,
+      formatCurrency(row.balance, settings),
+    )).join('\n'));
   }
 }

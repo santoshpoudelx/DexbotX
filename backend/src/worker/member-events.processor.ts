@@ -167,7 +167,7 @@ export class MemberEventsProcessor implements OnApplicationBootstrap, OnModuleDe
       const roles = await this.guildSync.getRoles(data.guildId);
       const role = roles.find((item) => item.id === roleId);
       const botStatus = await this.guildSync.getBotStatus(data.guildId, roles);
-      if (!role || getAutoRoleSafetyReason(data.guildId, role, botStatus)) {
+      if (!role || !botStatus.manageRoles || getAutoRoleSafetyReason(data.guildId, role, botStatus)) {
         await this.recordAutoRoleEvent(data.guildId, data.userId, roleId, 'skipped_unsafe');
         return 'sent';
       }

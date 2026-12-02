@@ -56,6 +56,7 @@ describe('RenderService', () => {
     cfg.image.enabled = false;
     const msg = await builder.build(cfg, ctx, { avatar: null, banner: null });
     expect(msg.file).toBeUndefined();
-    expect(msg.embeds).toHaveLength(0);
+    expect(msg.embeds).toHaveLength(1);
+    expect(msg.embeds[0]?.image).toBeUndefined();
   });
 });

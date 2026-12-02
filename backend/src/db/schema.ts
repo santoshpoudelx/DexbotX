@@ -154,7 +154,7 @@ export const economySettings = pgTable(
     panelMessageId: text('panel_message_id'),
     storeMessageId: text('store_message_id'),
     leaderboardMessageId: text('leaderboard_message_id'),
-    countdownMessageId: text('countdown_message_id'),
+    economyAnnouncementMessageId: text('countdown_message_id'),
     rulesMessageIds: jsonb('rules_message_ids').$type<string[]>().notNull().default([]),
     rulesHash: text('rules_hash'),
     defaultsSeeded: boolean('defaults_seeded').notNull().default(false),
@@ -189,6 +189,7 @@ export const economyWallets = pgTable(
     primaryKey({ columns: [t.guildId, t.userId] }),
     uniqueIndex('wallets_guild_user_idx').on(t.guildId, t.userId),
     index('wallets_guild_balance_idx').on(t.guildId, t.balance),
+    index('wallets_guild_leaderboard_idx').on(t.guildId, t.leftServer, t.balance, t.totalEarned, t.userId),
     check('wallets_balance_nonnegative', sql`${t.balance} >= 0`),
   ],
 ).enableRLS();

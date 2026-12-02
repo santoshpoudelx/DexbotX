@@ -94,6 +94,15 @@ async function proxyRequest(request: NextRequest, { params }: RouteContext): Pro
   const responseHeaders = new Headers(response.headers);
   responseHeaders.delete('content-encoding');
   responseHeaders.delete('content-length');
+  if (typeof response.headers.getSetCookie === 'function') {
+    const setCookies = response.headers.getSetCookie();
+    if (setCookies.length > 1) {
+      responseHeaders.delete('set-cookie');
+      for (const cookie of setCookies) {
+        responseHeaders.append('set-cookie', cookie);
+      }
+    }
+  }
 
   const location = responseHeaders.get('location');
   if (location) {

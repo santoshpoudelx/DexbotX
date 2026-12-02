@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { APIEmbed } from 'discord.js';
 import { applyPlaceholders, PlaceholderContext } from '../shared/placeholders';
 import type { MessageContent } from '../shared/message-config';
+import { WELCOME_GOODBYE_MESSAGES } from '../default/messages';
 import { RenderService } from './render.service';
 
 export interface BuiltMessage {
@@ -34,7 +35,7 @@ export class MessageBuilder {
       accentColor: img.accentColor,
       avatarShape: img.avatarShape,
       showMemberCount: img.showMemberCount,
-      memberCountText: `${ctx.memberCount.toLocaleString('en-US')} members`,
+      memberCountText: WELCOME_GOODBYE_MESSAGES.memberCountText(ctx.memberCount),
       avatar: assets.avatar,
       banner: assets.background ?? (img.useServerBanner ? assets.banner : null),
     });

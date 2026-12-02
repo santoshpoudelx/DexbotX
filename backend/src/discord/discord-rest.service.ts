@@ -85,11 +85,21 @@ export interface DiscordRole {
 const ROLES_CACHE_TTL_SECONDS = 300;
 const MEMBER_CACHE_TTL_SECONDS = 60;
 const GUILD_BOT_CACHE_TTL_SECONDS = 120;
+const CHANNEL_CACHE_TTL_SECONDS = 60;
+
+interface BucketState {
+  remaining: number;
+  resetAt: number;
+  queue: Promise<void>;
+}
 
 @Injectable()
 export class DiscordRestService {
   private readonly logger = new Logger(DiscordRestService.name);
   private readonly inflight = new Map<string, Promise<unknown>>();
+  private readonly routeToBucket = new Map<string, string>();
+  private readonly buckets = new Map<string, BucketState>();
+  private globalResetAt = 0;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -117,12 +127,80 @@ export class DiscordRestService {
     }
 
     const method = (init.method ?? 'GET').toUpperCase();
+    const routeKey = `${method}:${normalizeRoute(path)}`;
+    return this.enqueueBucket(routeKey, () => this.executeRequest<T>(url, path, method, routeKey, init, attempt));
+  }
+
+  private enqueueBucket<T>(routeKey: string, task: () => Promise<T>): Promise<T> {
+    const bucketId = this.routeToBucket.get(routeKey) ?? routeKey;
+    let bucket = this.buckets.get(bucketId);
+    if (!bucket) {
+      bucket = { remaining: 1, resetAt: 0, queue: Promise.resolve() };
+      this.buckets.set(bucketId, bucket);
+    }
+
+    const run = async (): Promise<T> => {
+      const now = Date.now();
+      const waitUntil = Math.max(
+        this.globalResetAt,
+        bucket!.remaining <= 0 ? bucket!.resetAt : 0,
+      );
+      if (waitUntil > now) {
+        const delayMs = Math.min(waitUntil - now, 10_000);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      return task();
+    };
+
+    const next = bucket.queue.then(run, run);
+    bucket.queue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  private updateBucketHeaders(routeKey: string, headers: Headers): void {
+    const bucketHeader = headers.get('x-ratelimit-bucket');
+    const remainingHeader = headers.get('x-ratelimit-remaining');
+    const resetAfterHeader = headers.get('x-ratelimit-reset-after');
+    const globalHeader = headers.get('x-ratelimit-global');
+
+    const bucketId = bucketHeader || this.routeToBucket.get(routeKey) || routeKey;
+    if (bucketHeader) this.routeToBucket.set(routeKey, bucketHeader);
+    let bucket = this.buckets.get(bucketId);
+    if (!bucket) {
+      bucket = { remaining: 1, resetAt: 0, queue: Promise.resolve() };
+      this.buckets.set(bucketId, bucket);
+    }
+    if (remainingHeader !== null) {
+      const parsed = Number(remainingHeader);
+      if (Number.isFinite(parsed)) bucket.remaining = parsed;
+    }
+    if (resetAfterHeader !== null) {
+      const parsed = Number(resetAfterHeader);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const resetAt = Date.now() + Math.ceil(parsed * 1000) + 50;
+        bucket.resetAt = Math.max(bucket.resetAt, resetAt);
+        if (globalHeader === 'true') {
+          this.globalResetAt = Math.max(this.globalResetAt, resetAt);
+        }
+      }
+    }
+  }
+
+  private async executeRequest<T>(
+    url: URL,
+    path: string,
+    method: string,
+    routeKey: string,
+    init: RequestInit,
+    attempt: number,
+  ): Promise<T> {
     await this.stats.recordDiscordRestCall(method, normalizeRoute(path));
     const res = await fetch(url, {
       ...init,
       headers: { 'User-Agent': USER_AGENT, ...(init.headers ?? {}) },
       signal: AbortSignal.timeout(10_000),
     });
+    this.updateBucketHeaders(routeKey, res.headers);
     await this.stats.incr('d_total');
     if ([401, 403, 404, 429].includes(res.status)) {
       await this.stats.incr(`d_${res.status}`);
@@ -184,13 +262,15 @@ export class DiscordRestService {
       if (!oldMessageEditLimit
         && res.status === 429
         && retryAfter !== undefined
-        && retryAfter <= 3
-        && attempt < 2
+        && retryAfter <= 5
+        && attempt < 3
         && (method === 'GET' || method === 'PUT' || method === 'PATCH' || method === 'POST')) {
-        const waitMs = Math.max(250, Math.ceil(retryAfter * 1000) + 100);
+        const jitterMs = Math.floor(Math.random() * 200);
+        const backoffMs = attempt * 150;
+        const waitMs = Math.max(250, Math.ceil(retryAfter * 1000) + 100 + backoffMs + jitterMs);
         this.logger.warn(`Discord 429 on ${method} ${normalizeRoute(path)}; retrying in ${waitMs}ms (attempt ${attempt + 1})`);
         await new Promise((resolve) => setTimeout(resolve, waitMs));
-        return this.request<T>(path, init, attempt + 1);
+        return this.executeRequest<T>(url, path, method, routeKey, init, attempt + 1);
       }
       throw new DiscordApiError(res.status, discordCode, message, retryAfter);
     }
@@ -285,7 +365,22 @@ export class DiscordRestService {
   }
 
   async canBotPost(channelId: string, includeEmbed = false): Promise<boolean> {
-    const channel = await this.request<DiscordChannel>(`/channels/${channelId}`, { headers: this.bot() });
+    const cacheKey = `discord:cache:channel:${channelId}`;
+    const cacheClient = this.redis.cache ?? this.redis.client;
+    let channel: DiscordChannel | null = null;
+    try {
+      const cached = await cacheClient.get(cacheKey);
+      if (cached) channel = JSON.parse(cached) as DiscordChannel;
+    } catch {
+      channel = null;
+    }
+    if (!channel) {
+      channel = await this.coalesce(cacheKey, async () => {
+        const fetched = await this.request<DiscordChannel>(`/channels/${channelId}`, { headers: this.bot() });
+        await cacheClient.set(cacheKey, JSON.stringify(fetched), 'EX', CHANNEL_CACHE_TTL_SECONDS).catch(() => undefined);
+        return fetched;
+      });
+    }
     if (!channel.guild_id) return false;
     const overwrites = channel.permission_overwrites ?? [];
     const required = (1n << 10n) | (1n << 11n) | (includeEmbed ? 1n << 14n : 0n);

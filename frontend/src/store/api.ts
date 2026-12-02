@@ -104,6 +104,8 @@ export const api = createApi({
         { type: 'Guild', id: guildId },
         { type: 'Channels', id: guildId },
         { type: 'Roles', id: guildId },
+        { type: 'Economy', id: guildId },
+        { type: 'Economy', id: `${guildId}:items` },
       ],
     }),
     getPresets: b.query<Preset[], void>({
@@ -113,7 +115,10 @@ export const api = createApi({
 
     saveMessage: b.mutation<SavedMessage, { guildId: string; kind: MessageKind; config: MessageConfig }>({
       query: ({ guildId, kind, config }) => ({ url: `/guilds/${guildId}/messages/${kind}`, method: 'PUT', body: config }),
-      async onQueryStarted({ guildId, kind }, { dispatch, queryFulfilled }) {
+      async onQueryStarted({ guildId, kind, config }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
+          current.settings[kind] = config;
+        }));
         try {
           const { data: saved } = await queryFulfilled;
           dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
@@ -121,7 +126,7 @@ export const api = createApi({
             current.imageKeys[kind] = saved.imageKey;
           }));
         } catch {
-          // The mutation result reports save failures to its caller.
+          optimistic.undo();
         }
       },
     }),
@@ -152,14 +157,17 @@ export const api = createApi({
     }),
     saveAutoRoles: b.mutation<AutoRoleResponse, { guildId: string; config: AutoRoleConfig }>({
       query: ({ guildId, config }) => ({ url: `/guilds/${guildId}/auto-roles`, method: 'PUT', body: config }),
-      async onQueryStarted({ guildId }, { dispatch, queryFulfilled }) {
+      async onQueryStarted({ guildId, config }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
+          current.autoRoles.config = config;
+        }));
         try {
           const { data } = await queryFulfilled;
           dispatch(api.util.updateQueryData('getGuild', guildId, (current) => {
             current.autoRoles = data;
           }));
         } catch {
-          // The mutation result reports save failures to its caller.
+          optimistic.undo();
         }
       },
     }),
@@ -176,7 +184,11 @@ export const api = createApi({
     }),
     enableEconomy: b.mutation<{ ok: boolean; message: string; channels?: Record<string, string> }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/enable`, method: 'POST' }),
-      invalidatesTags: (_r, _e, guildId) => [{ type: 'Economy', id: guildId }],
+      invalidatesTags: (_r, _e, guildId) => [
+        { type: 'Economy', id: guildId },
+        { type: 'Economy', id: `${guildId}:items` },
+        { type: 'Channels', id: guildId },
+      ],
     }),
     disableEconomy: b.mutation<{ ok: true }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/disable`, method: 'POST' }),
@@ -210,6 +222,16 @@ export const api = createApi({
     }),
     updateEconomySettings: b.mutation<{ settings: EconomySettings }, { guildId: string; settings: EconomySettings }>({
       query: ({ guildId, settings }) => ({ url: `/guilds/${guildId}/economy/settings`, method: 'PUT', body: settings }),
+      async onQueryStarted({ guildId, settings }, { dispatch, queryFulfilled }) {
+        const optimistic = dispatch(api.util.updateQueryData('getEconomy', guildId, (draft) => {
+          draft.settings = settings;
+        }));
+        try {
+          await queryFulfilled;
+        } catch {
+          optimistic.undo();
+        }
+      },
       invalidatesTags: (_r, _e, { guildId }) => [{ type: 'Economy', id: guildId }],
     }),
     getEconomyItems: b.query<{ items: EconomyItem[] }, string>({
@@ -265,7 +287,10 @@ export const api = createApi({
     }),
     deleteEconomyChannels: b.mutation<{ ok: true }, string>({
       query: (guildId) => ({ url: `/guilds/${guildId}/economy/delete-channels`, method: 'POST', body: { confirm: true } }),
-      invalidatesTags: (_r, _e, guildId) => [{ type: 'Economy', id: guildId }],
+      invalidatesTags: (_r, _e, guildId) => [
+        { type: 'Economy', id: guildId },
+        { type: 'Channels', id: guildId },
+      ],
     }),
   }),
 });

@@ -9,24 +9,11 @@ import { defaultEconomySettings, economySettingsSchema, type EconomySettings } f
 import { EconomyWindowService } from './economy-window.service';
 import { guildChannelsCacheKey } from '../guilds/guild-events';
 import { EconomyMessageService } from './economy-message.service';
-
-const DEFAULT_STORE = [
-  ['rob_tool', 'Robbingusertool', 'One successful robbery, capped at 200. Consumed only after success.', 400],
-  ['decoy', 'Decoy', 'Stops one robbery attempt without consuming the Robbingusertool.', 90],
-  ['shield', 'Shield', 'Blocks two robbery attempts.', 150],
-  ['daily_boost', 'Daily Boost', '+25 on every daily reward for 7 days.', 150],
-  ['lockpick', 'Lockpick', 'Bypass one Shield charge on a successful robbery, but not a Decoy.', 180],
-  ['bounty', 'Bounty Poster', 'Set a reward paid to whoever successfully robs your target.', 50],
-  ['custom_title', 'Custom Title', 'A short title shown next to your leaderboard name.', 250],
-  ['randomdex', 'RandomDex', 'Costs 50 Dex for a random payout up to 100 Dex.', 50],
-] as const;
-
-const DEFAULT_ROLES = [
-  ['bronze', 'Bronze Member', 'Bronze cosmetic role', 400, 0xcd7f32],
-  ['silver', 'Silver Member', 'Silver cosmetic role', 1000, 0xc0c0c0],
-  ['gold', 'Gold Member', 'Gold cosmetic role', 2000, 0xffd700],
-  ['diamond', 'Diamond Member', 'Diamond cosmetic role', 4000, 0x7df9ff],
-] as const;
+import {
+  DEFAULT_ECONOMY_ROLE_ITEMS,
+  DEFAULT_ECONOMY_STORE_ITEMS,
+  ECONOMY_MESSAGES,
+} from '../default/messages';
 
 function economyCategoryOverwrites(guildId: string, botId: string) {
   const memberAllow = PermissionFlagsBits.ViewChannel
@@ -102,11 +89,11 @@ export class EconomySetupService {
   ) {}
 
   private economyCacheKey(guildId: string): string {
-    return `guild:${guildId}:economy-state`;
+    return `economy:state:${guildId}`;
   }
 
   private itemsCacheKey(guildId: string): string {
-    return `guild:${guildId}:economy-items`;
+    return `economy:items:${guildId}`;
   }
 
   async getItems(guildId: string) {
@@ -129,6 +116,7 @@ export class EconomySetupService {
     this.messages.invalidateSettingsCache?.(guildId);
     await Promise.all([
       this.redis.client.del(this.economyCacheKey(guildId), this.itemsCacheKey(guildId)).catch(() => undefined),
+      (this.redis.cache ?? this.redis.client).del(`economy:leaderboard:${guildId}`).catch(() => undefined),
       this.redis.client.incr(`guild:${guildId}:rev`).then((rev) =>
         this.redis.client.publish(
           `guild:${guildId}:events`,
@@ -164,10 +152,15 @@ export class EconomySetupService {
     return result;
   }
 
-  async enable(guildId: string, guildName: string, actorId: string, source: 'dashboard' | 'command') {
+  async enable(
+    guildId: string,
+    guildName: string,
+    actorId: string,
+    source: 'dashboard' | 'command',
+  ): Promise<{ ok: boolean; message: string; channels?: Record<string, string | null> }> {
     const lockKey = `guild:${guildId}:economy-setup-lock`;
     const lock = await this.redis.client.set(lockKey, '1', 'EX', 60, 'NX');
-    if (lock !== 'OK') return { ok: false, message: 'Economy setup is already running.' };
+    if (lock !== 'OK') return { ok: false, message: ECONOMY_MESSAGES.setup.alreadyRunning };
     try {
       const before = await this.database.db.select().from(economySettings).where(eq(economySettings.guildId, guildId)).limit(1);
       const settings = before[0] ? economySettingsSchema.parse(before[0].config) : defaultEconomySettings();
@@ -200,7 +193,7 @@ export class EconomySetupService {
       if (missingPermissions.length) {
         return {
           ok: false,
-          message: `Missing bot permissions: ${missingPermissions.join(', ')}`,
+          message: ECONOMY_MESSAGES.setup.missingPermissions(missingPermissions),
           channels: {},
         };
       }
@@ -210,7 +203,7 @@ export class EconomySetupService {
         : undefined;
       const existingCategory = storedCategory
         ?? channels.find((channel) => channel.type === 4 && channel.name === settings.economyName);
-      let categoryId = existingCategory?.id ?? before[0]?.categoryId ?? null;
+      let categoryId = existingCategory?.id ?? null;
       const botId = process.env.DISCORD_CLIENT_ID ?? '';
       if (!categoryId) {
         const category = await this.discord.createGuildChannel(guildId, {
@@ -249,14 +242,24 @@ export class EconomySetupService {
       const saved: Record<string, string | null> = {};
       for (const [position, [field, name, type, readOnly]] of channelDefs.entries()) {
         const savedId = before[0]?.[field];
+        const isAnnouncementsChannel = field === 'announcementsChannelId';
+        const channelTypes: number[] = isAnnouncementsChannel ? [type, 5] : [type];
+        const matchesCategoryAndType = (item: (typeof channels)[number]) =>
+          item.parent_id === categoryId && channelTypes.includes(item.type);
         let channel = savedId
-          ? channels.find((item) => item.id === savedId && item.type === type)
+          ? channels.find((item) => item.id === savedId && channelTypes.includes(item.type))
           : undefined;
-        if (!channel) channel = channels.find((item) =>
-          item.name === name
-          && item.parent_id === categoryId
-          && item.type === type,
-        );
+        if (!channel) {
+          channel = channels.find((item) =>
+            item.name.toLowerCase() === name && matchesCategoryAndType(item),
+          );
+        }
+        if (!channel && isAnnouncementsChannel) {
+          channel = channels.find((item) =>
+            ['announcement', 'announcements', 'economy-announcement'].includes(item.name.toLowerCase())
+            && matchesCategoryAndType(item),
+          );
+        }
         const permissionOverwrites = economyChannelOverwrites(
           guildId,
           botId,
@@ -309,6 +312,7 @@ export class EconomySetupService {
         },
       });
 
+      this.messages.invalidateSettingsCache?.(guildId);
       if (!before[0]?.defaultsSeeded) await this.seedDefaults(guildId);
       await Promise.all([this.seedRobbingUserTool(guildId), this.seedRandomDex(guildId)]);
       await this.database.db.update(shopItems).set({ enabled: false }).where(and(
@@ -326,7 +330,7 @@ export class EconomySetupService {
         this.messages.updateRules(guildId, guildName),
         this.messages.updateStore(guildId),
         this.messages.refreshLeaderboard(guildId),
-        this.messages.updateRobbingInfo(guildId),
+        this.messages.updateEconomyAnnouncement(guildId, guildName),
       ]);
 
       await this.database.db.insert(economyAuditLog).values({
@@ -335,17 +339,21 @@ export class EconomySetupService {
       });
       await this.windows.reconcile(guildId);
       await this.invalidateCache(guildId);
-      return { ok: true, message: 'Economy enabled.', channels: saved };
+      return { ok: true, message: ECONOMY_MESSAGES.setup.enabled, channels: saved };
     } catch (error) {
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       this.logger.error(`Economy setup failed guild=${guildId}: ${cause instanceof Error ? cause.message : String(cause)}`);
       throw new InternalServerErrorException(
-        'Economy setup failed. Verify database migrations are applied and try again.',
+        ECONOMY_MESSAGES.setup.failed,
         { cause: error },
       );
     } finally {
       await this.redis.client.del(lockKey);
     }
+  }
+
+  async cancelScheduledJobs(guildId: string) {
+    await this.windows.cancelScheduledJobs(guildId);
   }
 
   async disable(guildId: string, actorId: string, source: 'dashboard' | 'command') {
@@ -372,7 +380,17 @@ export class EconomySetupService {
   async updateSettings(guildId: string, settings: EconomySettings, actorId: string, guildName?: string) {
     const parsed = economySettingsSchema.parse(settings);
     const existing = await this.database.db.select().from(economySettings).where(eq(economySettings.guildId, guildId)).limit(1);
-    await this.database.db.update(economySettings).set({ config: parsed, updatedAt: new Date() }).where(eq(economySettings.guildId, guildId));
+    const now = new Date();
+    await this.database.db.insert(economySettings).values({
+      guildId,
+      enabled: false,
+      paused: false,
+      config: parsed,
+      updatedAt: now,
+    }).onConflictDoUpdate({
+      target: economySettings.guildId,
+      set: { config: parsed, updatedAt: now },
+    });
     await this.database.db.insert(economyAuditLog).values({ guildId, actorId, source: 'dashboard', action: 'economy.settings.update', after: parsed as unknown as Record<string, unknown> });
     await this.invalidateCache(guildId);
     void (async () => {
@@ -386,7 +404,7 @@ export class EconomySetupService {
         this.messages.updateRules(guildId, resolvedName),
         this.messages.updateStore(guildId),
         this.messages.refreshLeaderboard(guildId),
-        this.messages.updateRobbingInfo(guildId),
+        this.messages.updateEconomyAnnouncement(guildId, resolvedName),
       ]);
     })().catch((err: unknown) => {
       this.logger.warn(`Background economy settings sync failed guild=${guildId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -463,13 +481,17 @@ export class EconomySetupService {
     if (panelNeedsRepair && saved.commandsChannelId) {
       const panel = await this.discord.createChannelMessage(saved.commandsChannelId, {
         content: settings.economyName,
-        embeds: [{ title: `${settings.economyName} panel`, description: 'Choose an economy action. Replies are private.', color: 0x5865f2 }],
+        embeds: [{
+          title: ECONOMY_MESSAGES.setup.panelTitle(settings.economyName),
+          description: ECONOMY_MESSAGES.setup.panelDescription,
+          color: 0x5865f2,
+        }],
         components: [{
           type: 1,
           components: [
-            { type: 2, style: 1, custom_id: 'economy:balance', label: 'My Balance' },
-            { type: 2, style: 1, custom_id: 'economy:reward', label: 'Claim Daily' },
-            { type: 2, style: 1, custom_id: 'economy:shop', label: 'Shop' },
+            { type: 2, style: 1, custom_id: 'economy:balance', label: ECONOMY_MESSAGES.setup.panelButtons.balance },
+            { type: 2, style: 1, custom_id: 'economy:reward', label: ECONOMY_MESSAGES.setup.panelButtons.reward },
+            { type: 2, style: 1, custom_id: 'economy:shop', label: ECONOMY_MESSAGES.setup.panelButtons.shop },
           ],
         }],
       });
@@ -482,16 +504,16 @@ export class EconomySetupService {
 
   private async seedDefaults(guildId: string) {
     await this.database.db.insert(shopItems).values(
-      DEFAULT_STORE.map(([itemId, name, description, price], index) => ({
+      DEFAULT_ECONOMY_STORE_ITEMS.map(([itemId, name, description, price], index) => ({
         guildId, itemId, kind: itemId, name, description, price, enabled: true, isDefault: true, sortOrder: index,
       })),
     ).onConflictDoNothing();
-    await Promise.all(DEFAULT_ROLES.map(async ([itemId, name, description, price, color], index) => {
+    await Promise.all(DEFAULT_ECONOMY_ROLE_ITEMS.map(async ([itemId, name, description, price, color], index) => {
       try {
         const created = await this.discord.createRole(guildId, name, '0', color);
         await this.database.db.insert(shopItems).values({
           guildId, itemId, kind: 'role', name, description, price, roleId: created.id,
-          enabled: true, isDefault: true, sortOrder: DEFAULT_STORE.length + index,
+          enabled: true, isDefault: true, sortOrder: DEFAULT_ECONOMY_STORE_ITEMS.length + index,
         }).onConflictDoNothing();
       } catch (error) {
         this.logger.warn(`Could not create default economy role ${name}: ${(error as Error).message}`);
@@ -500,9 +522,9 @@ export class EconomySetupService {
   }
 
   private async seedRobbingUserTool(guildId: string) {
-    const item = DEFAULT_STORE.find(([itemId]) => itemId === 'rob_tool');
+    const item = DEFAULT_ECONOMY_STORE_ITEMS.find(([itemId]) => itemId === 'rob_tool');
     if (!item) throw new Error('Default Robbingusertool is missing.');
-    const index = DEFAULT_STORE.indexOf(item);
+    const index = DEFAULT_ECONOMY_STORE_ITEMS.indexOf(item);
     const [itemId, name, description, price] = item;
     await this.database.db.insert(shopItems).values({
       guildId,
@@ -518,9 +540,9 @@ export class EconomySetupService {
   }
 
   private async seedRandomDex(guildId: string) {
-    const item = DEFAULT_STORE.find(([itemId]) => itemId === 'randomdex');
+    const item = DEFAULT_ECONOMY_STORE_ITEMS.find(([itemId]) => itemId === 'randomdex');
     if (!item) return;
-    const index = DEFAULT_STORE.indexOf(item);
+    const index = DEFAULT_ECONOMY_STORE_ITEMS.indexOf(item);
     const [itemId, name, description, price] = item;
     await this.database.db.insert(shopItems).values({
       guildId,

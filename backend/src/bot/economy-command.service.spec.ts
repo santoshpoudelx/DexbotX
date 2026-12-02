@@ -36,8 +36,10 @@ function createService(
       state: { enabled, paused, channels: { commands: options.commandsChannelId } },
     }),
     enable: jest.fn().mockResolvedValue({ message: 'Economy enabled.' }),
+    disable: jest.fn().mockResolvedValue(undefined),
   };
   const wallet = {
+    withTransaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(database.db)),
     claimDaily: jest.fn(),
     getOrCreateWallet: jest.fn(),
     addCoins: jest.fn().mockResolvedValue(undefined),
@@ -55,6 +57,7 @@ function createService(
         return {
           from: jest.fn(() => ({
             where: jest.fn(() => ({
+          for: jest.fn(() => ({ limit: jest.fn().mockResolvedValue(rows) })),
               limit: jest.fn().mockResolvedValue(rows),
               orderBy: jest.fn(() => ({
                 limit: jest.fn().mockResolvedValue(rows),
@@ -98,7 +101,12 @@ function createService(
   return { service, setup, wallet, database, redis, economyMessages, discord, selectResults };
 }
 
-function chatCommand(commandName: string, channelId: string, userId = ownerId): ChatInputCommandInteraction {
+function chatCommand(
+  commandName: string,
+  channelId: string,
+  userId = ownerId,
+  subcommand = 'on',
+): ChatInputCommandInteraction {
   const state = { deferred: false, replied: false };
   return {
     get deferred() { return state.deferred; },
@@ -120,7 +128,7 @@ function chatCommand(commandName: string, channelId: string, userId = ownerId): 
     channelId,
     user: { id: userId, username: 'Tester' },
     memberPermissions: { has: jest.fn(() => false) },
-    options: { getSubcommand: jest.fn(() => 'on') },
+    options: { getSubcommand: jest.fn(() => subcommand) },
     deferReply: jest.fn().mockImplementation(async () => { state.deferred = true; }),
     editReply: jest.fn().mockResolvedValue(undefined),
     reply: jest.fn().mockImplementation(async () => { state.replied = true; }),
@@ -383,6 +391,25 @@ describe('EconomyCommandService interaction guards', () => {
     expect(interaction.options.getSubcommand).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['on', 'Economy enabled.'],
+    ['off', 'Economy disabled. Data and channels were kept.'],
+  ])('routes /economy %s through the shared Economy setup service', async (subcommand, message) => {
+    const { service, setup } = createService();
+    const interaction = chatCommand('economy', commandsChannelId, ownerId, subcommand);
+
+    await service.handle(interaction);
+
+    if (subcommand === 'on') {
+      expect(setup.enable).toHaveBeenCalledWith(guildId, 'Test server', ownerId, 'command');
+      expect(setup.disable).not.toHaveBeenCalled();
+    } else {
+      expect(setup.disable).toHaveBeenCalledWith(guildId, ownerId, 'command');
+      expect(setup.enable).not.toHaveBeenCalled();
+    }
+    expect(interaction.editReply).toHaveBeenCalledWith(message);
+  });
+
   it('restricts member economy commands to the configured commands channel', async () => {
     const { service, wallet } = createService(false, true, { commandsChannelId });
     const interaction = chatCommand('reward', '400000000000000001');
@@ -637,6 +664,9 @@ describe('EconomyCommandService interaction guards', () => {
   });
 
   it('grants 5000 Dex via /get5kdex only to the allowlisted user', async () => {
+    const prevCheat = process.env.ECONOMY_TEST_CHEAT_USER_ID;
+    process.env.ECONOMY_TEST_CHEAT_USER_ID = '1459142692356362303';
+    try {
     const { service, wallet } = createService();
     wallet.addCoins.mockResolvedValue({ balance: 5000 } as never);
     const valid = {
@@ -661,6 +691,10 @@ describe('EconomyCommandService interaction guards', () => {
     await service.handle(invalid);
     expect(invalid.editReply).toHaveBeenCalledWith('This testing command is not available to this account.');
     expect(wallet.addCoins).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevCheat === undefined) delete process.env.ECONOMY_TEST_CHEAT_USER_ID;
+      else process.env.ECONOMY_TEST_CHEAT_USER_ID = prevCheat;
+    }
   });
 
   it('sends any vault amount via /senddex', async () => {

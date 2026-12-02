@@ -55,7 +55,7 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
       callback(null, origin && config.allowedWebOrigins.includes(origin) ? origin : false);
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
     maxAge: 600,
   });
 }

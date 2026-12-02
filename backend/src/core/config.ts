@@ -4,6 +4,7 @@ export const APP_CONFIG = Symbol('APP_CONFIG');
 const PRODUCTION_WEB_ORIGIN = 'https://dexbotx.vercel.app';
 const PRODUCTION_BOT_PERMISSIONS = '1099780443326';
 const DEVELOPMENT_BOT_PERMISSIONS = '1099780443326';
+const DEFAULT_DISCORD_SUPPORT_URL = 'https://discord.gg/7FRXMFfrTd';
 
 const boolish = z.enum(['true', 'false']).transform((v) => v === 'true');
 
@@ -28,7 +29,15 @@ const envSchema = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
 
   REDIS_URL: z.string().min(1),
-  CACHE_REDIS_URL: z.string().url().optional().or(z.literal('')),
+  UP_REDIS_URL: z.string().optional().or(z.literal('')).refine(
+    (v) => !v || /^rediss?:\/\/.+/.test(v),
+    'UP_REDIS_URL must be a valid redis:// or rediss:// URL',
+  ),
+  CACHE_REDIS_URL: z.string().optional().or(z.literal('')).refine(
+    (v) => !v || /^rediss?:\/\/.+/.test(v),
+    'CACHE_REDIS_URL must be a valid redis:// or rediss:// URL',
+  ),
+  ECONOMY_TEST_CHEAT_USER_ID: z.string().regex(/^\d{17,20}$/, 'must be a Discord snowflake').optional().or(z.literal('')),
 
   DISCORD_CLIENT_ID: z.string().regex(/^\d{17,20}$/, 'must be a Discord snowflake'),
   DISCORD_CLIENT_SECRET: z.string().min(10),
@@ -134,7 +143,9 @@ export interface AppConfig {
   databaseSsl: boolean;
   databasePoolMax: number;
   redisUrl: string;
+  upRedisUrl?: string;
   cacheRedisUrl?: string;
+  economyTestCheatUserId?: string;
   discordClientId: string;
   discordClientSecret: string;
   discordBotToken: string;
@@ -192,11 +203,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseSsl: e.DATABASE_SSL ?? isProd,
     databasePoolMax: e.DATABASE_POOL_MAX,
     redisUrl: e.REDIS_URL,
-    cacheRedisUrl: e.CACHE_REDIS_URL || undefined,
+    upRedisUrl: e.UP_REDIS_URL || e.CACHE_REDIS_URL || undefined,
+    cacheRedisUrl: e.UP_REDIS_URL || e.CACHE_REDIS_URL || undefined,
+    economyTestCheatUserId: e.ECONOMY_TEST_CHEAT_USER_ID || undefined,
     discordClientId: e.DISCORD_CLIENT_ID,
     discordClientSecret: e.DISCORD_CLIENT_SECRET,
     discordBotToken: e.DISCORD_BOT_TOKEN,
-    discordSupportUrl: e.DISCORD_SUPPORT_URL || undefined,
+    discordSupportUrl: e.DISCORD_SUPPORT_URL || DEFAULT_DISCORD_SUPPORT_URL,
     adminUserIds: e.ADMIN_USER_IDS,
     botPermissions: isProd ? PRODUCTION_BOT_PERMISSIONS : DEVELOPMENT_BOT_PERMISSIONS,
     shardCount: e.SHARD_COUNT,

@@ -82,8 +82,8 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...valid, SHARD_COUNT: 'auto' } as NodeJS.ProcessEnv)).toThrow(/SHARD_COUNT/);
   });
 
-  it('accepts an optional Discord support URL', () => {
-    expect(loadConfig(valid as NodeJS.ProcessEnv).discordSupportUrl).toBeUndefined();
+  it('uses the default Discord support URL and accepts an override', () => {
+    expect(loadConfig(valid as NodeJS.ProcessEnv).discordSupportUrl).toBe('https://discord.gg/7FRXMFfrTd');
     expect(loadConfig({ ...valid, DISCORD_SUPPORT_URL: 'https://discord.gg/example' } as NodeJS.ProcessEnv).discordSupportUrl)
       .toBe('https://discord.gg/example');
     expect(() => loadConfig({ ...valid, DISCORD_SUPPORT_URL: 'not-a-url' } as NodeJS.ProcessEnv)).toThrow(/DISCORD_SUPPORT_URL/);

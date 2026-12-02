@@ -3,6 +3,7 @@ import { economySettings } from '../db/schema';
 import { DiscordApiError } from '../discord/discord-rest.service';
 import type { DiscordRestService } from '../discord/discord-rest.service';
 import type { RedisService } from '../redis/redis.service';
+import { ECONOMY_MESSAGES } from '../default/economy';
 import { defaultEconomySettings } from './economy.schema';
 import { EconomyMessageService } from './economy-message.service';
 
@@ -63,6 +64,15 @@ function storeItem(itemId: string, kind: string, name: string, price: number, de
 describe('EconomyMessageService bounty announcements', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
+
+  it('formats the robbing announcement with the guild and economy values', () => {
+    const message = ECONOMY_MESSAGES.setup.economyAnnouncement('Test Server', 'Dex', '200 Dex');
+
+    expect(message).toContain('Welcome to the **Test Server Economy Updates** channel!');
+    expect(message).toContain('rob up to **200 Dex** per successful robbery.');
+    expect(message).toContain('Robbingusertool costs **400 Dex**');
+    expect(message).not.toContain('{GUILD_NAME}');
+  });
 
   it('announces bounty amount and target without buyer details or mention notifications', async () => {
     const { service, discord } = createService();

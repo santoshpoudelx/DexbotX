@@ -32,6 +32,8 @@ import { computeAutoRoleDelay, getAutoRoleSafetyReason } from '../shared/auto-ro
 import { DatabaseService } from '../db/database.service';
 import { economyWallets } from '../db/schema';
 import { EconomyCommandService } from './economy-command.service';
+import { SetupCommandService } from './setup-command.service';
+import { BOT_DEFAULT_MESSAGES, MODERATION_MESSAGES } from '../default/messages';
 import { and, eq } from 'drizzle-orm';
 
 function isUnknownInteraction(error: unknown): boolean {
@@ -60,6 +62,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
     private readonly moderation: ModerationService,
     private readonly database: DatabaseService,
     private readonly economyCommands?: EconomyCommandService,
+    private readonly setupCommands?: SetupCommandService,
   ) {
     this.client = new Client({
       // Server Members is a privileged intent: enable it in the Developer Portal (Bot > Privileged Gateway Intents).
@@ -90,6 +93,17 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
         const economyNames = new Set([
           'economy', 'reward', 'balance', 'shop', 'store', 'buy', 'gift', 'senddex', 'get5kdex', 'robuser', 'leaderboard',
         ]);
+        if (interaction.commandName === 'help') {
+          void this.safe('help-command', () => interaction.reply({
+            content: BOT_DEFAULT_MESSAGES.help,
+            flags: MessageFlags.Ephemeral,
+          }));
+          return;
+        }
+        if (interaction.commandName === 'setup') {
+          void this.safe('setup-command', () => this.setupCommands?.handleCommand(interaction) ?? Promise.resolve());
+          return;
+        }
         void this.safe('economy-command', async () => {
           if (!economyNames.has(interaction.commandName)) {
             await this.handleModerationInteraction(interaction);
@@ -110,7 +124,23 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
         return;
       }
       if (interaction.isButton()) {
+        if (this.setupCommands?.isSetupCustomId(interaction.customId)) {
+          void this.safe('setup-button', () => this.setupCommands?.handleButton(interaction) ?? Promise.resolve());
+          return;
+        }
         void this.safe('economy-button', () => this.economyCommands?.handleButton(interaction) ?? Promise.resolve());
+      }
+      if (interaction.isChannelSelectMenu?.()) {
+        if (this.setupCommands?.isSetupCustomId(interaction.customId)) {
+          void this.safe('setup-channel-select', () => this.setupCommands?.handleChannelSelect(interaction) ?? Promise.resolve());
+          return;
+        }
+      }
+      if (interaction.isRoleSelectMenu?.()) {
+        if (this.setupCommands?.isSetupCustomId(interaction.customId)) {
+          void this.safe('setup-role-select', () => this.setupCommands?.handleRoleSelect(interaction) ?? Promise.resolve());
+          return;
+        }
       }
       if (interaction.isStringSelectMenu() || interaction.isUserSelectMenu()) {
         void this.safe('economy-select', () => this.economyCommands?.handleSelectMenu(interaction) ?? Promise.resolve());
@@ -245,7 +275,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
       await this.moderation.recordUnexpectedFailure(interaction.commandName);
       try {
         const reply = {
-          content: 'Something went wrong while processing that moderation command.',
+          content: MODERATION_MESSAGES.unexpectedFailure,
           allowedMentions: { parse: [] as const },
         };
         if (interaction.deferred || interaction.replied) await interaction.editReply(reply);
@@ -260,7 +290,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
     this.shardStatus = 'online';
     this.logger.log(`Ready as ${ready.user.tag} with ${ready.guilds.cache.size} guild(s) on this shard`);
     ready.user.setPresence({
-      activities: [{ name: 'custom', state: 'dexbotx.vercel.app', type: ActivityType.Custom }],
+      activities: [{ name: 'custom', state: BOT_DEFAULT_MESSAGES.presence, type: ActivityType.Custom }],
       status: 'online',
     });
     await this.writeHeartbeat();
@@ -354,7 +384,10 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
     await this.cacheMemberRoleIds(member);
     const config = (await this.settings.get(member.guild.id)).autoRoles;
     if (!config.enabled || (member.user.bot && config.skipBots)) return;
-    if (config.waitForScreening && member.pending) return;
+    if (config.waitForScreening && member.pending) {
+      await this.redis.client.set(`guild:${member.guild.id}:autorole-pending:${member.id}`, '1', 'EX', 7 * 24 * 60 * 60);
+      return;
+    }
     await this.enqueueAutoRole(member, member.joinedTimestamp ?? Date.now());
   }
 
@@ -362,8 +395,17 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
     await this.cacheMemberRoleIds(member);
     const config = (await this.settings.get(member.guild.id)).autoRoles;
     if (!config.enabled || (member.user.bot && config.skipBots) || !config.waitForScreening) return;
-    if (oldMember.pending === true && member.pending === false) {
-      await this.enqueueAutoRole(member, member.joinedTimestamp ?? Date.now());
+    if (member.pending === false) {
+      const pendingKey = `guild:${member.guild.id}:autorole-pending:${member.id}`;
+      const wasPendingInCache = oldMember.pending === true
+        ? false
+        : (typeof this.redis.client.getdel === 'function' ? await this.redis.client.getdel(pendingKey).catch(() => null) : null) === '1';
+      if (oldMember.pending === true) {
+        if (typeof this.redis.client.del === 'function') await this.redis.client.del(pendingKey).catch(() => undefined);
+      }
+      if (oldMember.pending === true || wasPendingInCache) {
+        await this.enqueueAutoRole(member, member.joinedTimestamp ?? Date.now());
+      }
     }
   }
 
@@ -377,7 +419,7 @@ export class BotService implements OnApplicationBootstrap, OnApplicationShutdown
     const role = roles.find((item) => item.id === roleId);
     if (!role) return;
     const botStatus = await this.sync.getBotStatus(guildId, roles);
-    if (getAutoRoleSafetyReason(guildId, role, botStatus)) return;
+    if (!botStatus.manageRoles || getAutoRoleSafetyReason(guildId, role, botStatus)) return;
 
     const dedupeKey = `guild:${guildId}:autorole:queued:${member.id}:${joinTimestamp}`;
     if (await this.redis.client.set(dedupeKey, '1', 'EX', 30 * 60, 'NX') !== 'OK') return;

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Inject, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
 import { PermissionFlagsBits } from 'discord.js';
 import { and, eq } from 'drizzle-orm';
@@ -19,7 +20,7 @@ import { compareAutoRoleHierarchy } from '../shared/auto-roles';
 
 const shopItemSchema = z.object({
   itemId: z.string().min(1).max(64).optional(),
-  kind: z.enum(['shield', 'rob_more', 'lockpick', 'decoy', 'bounty', 'daily_boost', 'custom_title', 'randomdex', 'role']),
+  kind: z.enum(['shield', 'rob_tool', 'rob_more', 'lockpick', 'decoy', 'bounty', 'daily_boost', 'custom_title', 'randomdex', 'role']),
   name: z.string().trim().min(1).max(100),
   description: z.string().max(300).default(''),
   price: z.number().int().min(ECONOMY_LIMITS.itemPrice[0]).max(ECONOMY_LIMITS.itemPrice[1]),
@@ -140,9 +141,12 @@ export class EconomyController {
       const reason = roleSafetyReason(role, guildId, highestBotRole?.position ?? -1, highestBotRole?.id ?? null);
       if (reason) throw new BadRequestException(reason);
     }
-    const existing = await this.database.db.select({ id: shopItems.id }).from(shopItems)
+    const existing = await this.database.db.select({ id: shopItems.id, kind: shopItems.kind, roleId: shopItems.roleId }).from(shopItems)
       .where(eq(shopItems.guildId, guildId)).orderBy(shopItems.sortOrder);
-    const itemId = body.itemId ?? `item-${Date.now()}-${existing.length}`;
+    if (body.kind === 'role' && body.roleId && existing.some((item) => item.kind === 'role' && item.roleId === body.roleId)) {
+      throw new BadRequestException('That role is already listed in the store.');
+    }
+    const itemId = body.itemId ?? `item-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const [created] = await this.database.db.insert(shopItems).values({
       guildId, itemId, kind: body.kind, name: body.name, description: body.description,
       price: body.price, roleId: body.roleId ?? null, stock: body.stock ?? null,
@@ -166,6 +170,17 @@ export class EconomyController {
     @Req() req: AuthedRequest,
     @Body(new ZodValidationPipe(shopItemSchema.partial())) body: Partial<z.infer<typeof shopItemSchema>>,
   ) {
+    if (body.roleId) {
+      const [roles, botMember] = await Promise.all([
+        this.discord.getGuildRoles(guildId),
+        this.discord.getGuildMember(guildId, this.botClientId()),
+      ]);
+      const role = roles.find((item) => item.id === body.roleId);
+      if (!role) throw new BadRequestException('Role not found.');
+      const highestBotRole = findHighestBotRole(roles, botMember.roles);
+      const reason = roleSafetyReason(role, guildId, highestBotRole?.position ?? -1, highestBotRole?.id ?? null);
+      if (reason) throw new BadRequestException(reason);
+    }
     await Promise.all([
       this.database.db.update(shopItems).set({
         ...(body.name !== undefined ? { name: body.name } : {}),
@@ -256,6 +271,7 @@ export class EconomyController {
     @Req() req: AuthedRequest,
     @Body() body: { confirm: boolean },
   ) {
+    await this.ensureEconomyAdmin(guildId, req);
     if (body.confirm !== true) throw new BadRequestException('Explicit confirm is required.');
     const rows = await this.database.db.select().from(economySettings).where(eq(economySettings.guildId, guildId)).limit(1);
     const row = rows[0];
@@ -285,7 +301,10 @@ export class EconomyController {
         guildId, actorId: req.session!.userId, source: 'dashboard', action: 'economy.channels.delete',
       }),
     ]);
-    await this.setup.invalidateCache(guildId);
+    await Promise.all([
+      this.setup.cancelScheduledJobs(guildId),
+      this.setup.invalidateCache(guildId),
+    ]);
     return { ok: true };
   }
 }

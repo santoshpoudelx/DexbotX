@@ -35,7 +35,11 @@ export default function GuildLayout({ children }: { children: ReactNode }) {
   const cooldownActive = cooldownSeconds > 0;
   const notFound = errorStatus(error) === 404;
 
-  useEffect(() => connect(guildId, dispatch), [dispatch, guildId]);
+  const guildReady = !error && data?.guild.id === guildId;
+  useEffect(() => {
+    if (!guildReady) return;
+    return connect(guildId, dispatch);
+  }, [dispatch, guildId, guildReady]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), cooldownActive ? 1000 : 60_000);

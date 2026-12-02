@@ -64,6 +64,29 @@ describe('Economy Docker integration', () => {
     await sqlClient.end({ timeout: 5 });
   });
 
+  it('defaults Auto Roles embeds on without enabling announcements', async () => {
+    const defaultGuildId = `auto-role-default-${Date.now()}`;
+    await sqlClient`INSERT INTO guilds (guild_id, name) VALUES (${defaultGuildId}, 'Auto Role Default Test')`;
+    try {
+      await sqlClient`
+        INSERT INTO guild_settings (guild_id, welcome, goodbye)
+        VALUES (${defaultGuildId}, '{}'::jsonb, '{}'::jsonb)
+      `;
+      const [settings] = await sqlClient`
+        SELECT
+          auto_roles->'announce'->'embed'->>'enabled' AS "embedEnabled",
+          auto_roles->'announce'->>'enabled' AS "announcementEnabled"
+        FROM guild_settings
+        WHERE guild_id = ${defaultGuildId}
+      `;
+      expect(settings.embedEnabled).toBe('true');
+      expect(settings.announcementEnabled).toBe('false');
+    } finally {
+      await sqlClient`DELETE FROM guild_settings WHERE guild_id = ${defaultGuildId}`;
+      await sqlClient`DELETE FROM guilds WHERE guild_id = ${defaultGuildId}`;
+    }
+  });
+
   it('validates settings and rejects unknown fields', () => {
     expect(economySettingsSchema.parse(defaultEconomySettings()).dailyAmount).toBe(50);
     expect(() => economySettingsSchema.parse({ ...defaultEconomySettings(), unknown: true })).toThrow();

@@ -143,8 +143,9 @@ export default function AutoRolesPage() {
       setIssues({});
       return;
     }
-    setDraft((current) => current ?? config);
-    setSaved((current) => current ?? config);
+    if (draft && saved && JSON.stringify(draft) !== JSON.stringify(saved)) return;
+    setDraft(config);
+    setSaved(config);
   }, [data, guildId]);
 
   useEffect(() => {

@@ -1312,12 +1312,13 @@ describe('DexBotX API', () => {
     ]));
 
     const redis = app.get(RedisService).client;
+    const rateLimitRedis = app.get(RedisService).cache;
     const botStatusKey = `guild:${G1}:bot-status`;
-    const testRateLimitKey = `rl:auto-roles-test:${USER_ID}`;
+    const testRateLimitKey = `ratelimit:auto-roles-test:${USER_ID}`;
     const rolesKey = guildRolesCacheKey(G1);
     const previousBotStatus = await redis.get(botStatusKey);
-    const previousLimitCount = await redis.get(testRateLimitKey);
-    const previousLimitTtl = await redis.ttl(testRateLimitKey);
+    const previousLimitCount = await rateLimitRedis.get(testRateLimitKey);
+    const previousLimitTtl = await rateLimitRedis.ttl(testRateLimitKey);
     const testConfig = defaultAutoRoleConfig();
     testConfig.enabled = true;
     testConfig.roleIds = ['555555555555555554'];
@@ -1330,7 +1331,8 @@ describe('DexBotX API', () => {
     const firstTestMessage = onboardingMessages.length;
 
     try {
-      await redis.del(testRateLimitKey, rolesKey);
+      await rateLimitRedis.del(testRateLimitKey);
+      await redis.del(rolesKey);
       await redis.set(botStatusKey, JSON.stringify({
         highestPosition: 10,
         highestRoleId: '999999999999999999',
@@ -1346,7 +1348,12 @@ describe('DexBotX API', () => {
       expect(testMessages[0].channelId).toBe(C1);
       expect(testMessages[0].body).toMatchObject({
         content: `Welcome <@${USER_ID}> to Alpha Guild as member`,
-        embeds: [],
+        embeds: [{
+          title: 'Role assigned member',
+          description: 'Enjoy your new permissions and privileges! ✨',
+          color: 8154367,
+          footer: { text: 'Enjoy your new role! 💜' },
+        }],
         allowed_mentions: { parse: [], users: [USER_ID] },
       });
       await http().post(`/guilds/${G1}/auto-roles/test`).set(authed()).expect(429);
@@ -1358,9 +1365,9 @@ describe('DexBotX API', () => {
       await redis.del(rolesKey);
       if (previousBotStatus === null) await redis.del(botStatusKey);
       else await redis.set(botStatusKey, previousBotStatus);
-      if (previousLimitCount === null) await redis.del(testRateLimitKey);
-      else if (previousLimitTtl > 0) await redis.set(testRateLimitKey, previousLimitCount, 'EX', previousLimitTtl);
-      else await redis.set(testRateLimitKey, previousLimitCount);
+      if (previousLimitCount === null) await rateLimitRedis.del(testRateLimitKey);
+      else if (previousLimitTtl > 0) await rateLimitRedis.set(testRateLimitKey, previousLimitCount, 'EX', previousLimitTtl);
+      else await rateLimitRedis.set(testRateLimitKey, previousLimitCount);
     }
   });
 
@@ -2231,8 +2238,12 @@ describe('Bot → queue → worker', () => {
     await workerModule.init();
     const apiRedis = app.get(RedisService);
     const clientList = await apiRedis.client.call('CLIENT', 'LIST') as string;
-    expect(await apiRedis.connectedClients()).toBeLessThanOrEqual(10);
-    for (const name of ['api:main', 'api:sub', 'shard0:main', 'shard0:sub', 'worker:main', 'worker:sub']) {
+    expect(await apiRedis.connectedClients()).toBeLessThanOrEqual(11);
+    for (const name of [
+      'api:main', 'api:sub', 'api:cache',
+      'shard0:main', 'shard0:sub', 'shard0:cache',
+      'worker:main', 'worker:sub', 'worker:cache',
+    ]) {
       expect(clientList).toContain(`name=${name}`);
     }
     expect(clientList.split(/\r?\n/).filter(Boolean).every((client) => client.includes(' name='))).toBe(true);
