@@ -13,9 +13,9 @@ jobs:
       run:
         working-directory: frontend
     env:
-      BACKEND_URL: https://api.example.com
+      BACKEND_URL: https://backend.rima.com.np
       NEXT_PUBLIC_SITE_URL: https://dexbotx.vercel.app
-      NEXT_PUBLIC_WS_ORIGIN: wss://api.example.com
+      NEXT_PUBLIC_WS_ORIGIN: wss://backend.rima.com.np
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

@@ -515,7 +515,7 @@ Command handling, rate limit (20 moderation actions per moderator per guild per 
 | `LOG_LEVEL` | Pino log level | Optional; default info | `info` |
 | `WEB_URL` | Public dashboard origin; OAuth callback | Required | `https://example.com` |
 | `ALLOWED_WEB_ORIGINS` | Additional production HTTPS origins | Optional | `https://a.example.com,https://b.example.com` |
-| `WS_PUBLIC_URL` | Public native WebSocket URL | Required in production validation; default locally | `wss://api.example.com/ws` |
+| `WS_PUBLIC_URL` | Public native WebSocket URL | Required in production validation; default locally | `wss://backend.rima.com.np/ws` |
 | `TRUST_PROXY` | Express reverse-proxy hop count | Optional; default 1 | `2` |
 | `BACKEND_PROXY_SECRET` | Shared Next/Nest production proxy secret | Required in production API process | Random 32+ character string |
 | `DATABASE_URL` | PostgreSQL connection URL | Required | `postgresql://user:password@host:5432/database` |
@@ -550,9 +550,9 @@ Command handling, rate limit (20 moderation actions per moderator per guild per 
 ### Frontend
 | Name | Purpose | Required | Example format |
 |---|---|---|---|
-| `BACKEND_URL` | Nest API origin used by `/api/*` proxy | Required for production build/runtime | `https://api.example.com` |
+| `BACKEND_URL` | Nest API origin used by `/api/*` proxy | Required for production build/runtime | `https://backend.rima.com.np` |
 | `BACKEND_PROXY_SECRET` | Shared backend proxy secret | Required in production | Random 32+ character string |
-| `NEXT_PUBLIC_WS_ORIGIN` | Browser WebSocket origin | Optional; derived from `BACKEND_URL` | `wss://api.example.com` |
+| `NEXT_PUBLIC_WS_ORIGIN` | Browser WebSocket origin | Optional; derived from `BACKEND_URL` | `wss://backend.rima.com.np` |
 | `NEXT_PUBLIC_SITE_URL` | Public canonical site origin | Optional/default in Docker; set for deployment | `https://dexbotx.vercel.app` |
 | `NEXT_PUBLIC_GITHUB_URL` | Public GitHub profile | Optional | `https://github.com/example` |
 | `NEXT_PUBLIC_DISCORD_SUPPORT_URL` | Public support invite | Optional; defaults to the current DexBotX support invite | `https://discord.gg/7FRXMFfrTd` |
@@ -649,7 +649,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 ### Docker
 - Backend: build context `backend`; image defaults to API; override command for bot/worker/migrate:
   `docker build -t dexbotx-backend ./backend`
-- Frontend: pass build arg: `docker build --build-arg BACKEND_URL=https://api.example.com -t dexbotx-frontend ./frontend`
+- Frontend: pass build arg: `docker build --build-arg BACKEND_URL=https://backend.rima.com.np -t dexbotx-frontend ./frontend`
 - `frontend` uses standalone Next output and runtime `BACKEND_URL`.
 - `backend/render.yaml` runs API, bot, and worker as separate Render services and runs migrations as pre-deploy.
 
@@ -750,6 +750,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 | Date | Change | Files/Sections updated |
 |---|---|---|
+| 2026-12-30 | Updated the production backend and WebSocket origins to `backend.rima.com.np` across CI, tests, Docker examples, and project documentation; local development environment settings remain unchanged | `.github/workflows/frontend-ci.yml`; `backend/src/core/config.spec.ts`; `frontend/README.md`; project guide |
 | 2026-12-02 | Replaced the invalid colon in auto-role BullMQ IDs, made message IDs membership-specific, added contextual member-event failure logs, and bounded auto-role job retention | `backend/src/queue/member-events.queue.ts`; `backend/src/queue/member-events.queue.spec.ts`; `backend/src/bot/bot.service.ts`; `backend/test/api.e2e-spec.ts`; Jobs documentation |
 | 2026-12-02 | Hardcoded the production dashboard URL in the `/help` response instead of deriving it from the local backend origin | `backend/src/default/bot.ts`; `backend/src/bot/bot.service.ts`; help command test |
 | 2026-12-02 | Added migration 0014 to restore the current Auto Roles embed-enabled database default while keeping announcements disabled by default | `backend/drizzle/0014_auto_role_embed_default.sql`; `backend/test/economy.e2e-spec.ts`; migration and changelog documentation |
@@ -827,4 +828,4 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 ## 15. Last updated
 
-2026-12-02
+2026-12-30
