@@ -1,6 +1,6 @@
-# DexBotX backend
-
+# DexBotX backend hosted on ubuntu server 
 The backend package contains three Node.js processes:
+
 
 - **API** — NestJS HTTP API for Discord OAuth, dashboard requests, and health checks.
 - **Bot** — connects to the Discord Gateway and enqueues member join/leave events.
