@@ -46,6 +46,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test -- --runInBand
       - run: npm run build
+      - name: Prepare production dependencies on the runner
+        run: npm prune --omit=dev --no-audit --no-fund
       - name: Boot the built API and check health
         shell: bash
         run: |
@@ -79,7 +81,7 @@ jobs:
           test -s /tmp/dexbotx-health.json
           grep -q '"status":"ok"' /tmp/dexbotx-health.json
       - name: Package backend release
-        run: tar -czf deploy.tar.gz dist drizzle package.json package-lock.json ecosystem.config.cjs
+        run: tar -czf deploy.tar.gz dist drizzle node_modules package.json package-lock.json ecosystem.config.cjs
       - uses: actions/upload-artifact@v6
         with:
           name: dexbotx-backend-release
@@ -138,7 +140,6 @@ jobs:
              rm -f /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz; \
              ln -sfn \$APP/shared/.env.production \$RELEASE/.env.production; \
              cd \$RELEASE; \
-             npm ci --omit=dev --no-audit --no-fund; \
              NODE_ENV=production DOTENV_CONFIG_PATH=\$APP/shared/.env.production node -r dotenv/config dist/db/migrate.js; \
              sudo rm -f \$APP/current; \
              sudo ln -s \$RELEASE \$APP/current; \
