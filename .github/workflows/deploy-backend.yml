@@ -35,8 +35,8 @@ jobs:
           --health-timeout 3s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: npm
@@ -80,7 +80,7 @@ jobs:
           grep -q '"status":"ok"' /tmp/dexbotx-health.json
       - name: Package backend release
         run: tar -czf deploy.tar.gz dist drizzle package.json package-lock.json ecosystem.config.cjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: dexbotx-backend-release
           path: backend/deploy.tar.gz
@@ -92,7 +92,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           name: dexbotx-backend-release
           path: deploy
@@ -146,4 +146,3 @@ jobs:
              pm2 startOrReload \$APP/current/ecosystem.config.cjs --update-env; \
              pm2 save; \
              find \$APP/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -nr | tail -n +4 | cut -d' ' -f2- | xargs -r sudo rm -rf"
-

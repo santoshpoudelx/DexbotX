@@ -7,6 +7,7 @@ SITE_CONFIG=/etc/nginx/sites-available/dexbot-backend
 ENABLED_SITE=/etc/nginx/sites-enabled/dexbot-backend
 PROXY_CONFIG=/etc/nginx/dexbotx-proxy.conf
 REAL_IP_CONFIG=/etc/nginx/cloudflare-real-ip.conf
+DEFAULT_SITE_CONFIG=/etc/nginx/sites-available/default
 CERT_FILE=/etc/letsencrypt/live/backend.rima.com.np/fullchain.pem
 KEY_FILE=/etc/letsencrypt/live/backend.rima.com.np/privkey.pem
 
@@ -15,7 +16,7 @@ if [[ ! -r "$ENV_FILE" ]]; then
   exit 1
 fi
 
-SECRET="$(sed -n 's/^BACKEND_PROXY_SECRET=//p' "$ENV_FILE")"
+SECRET="$(awk -F= '$1 == "BACKEND_PROXY_SECRET" { print substr($0, index($0, "=") + 1); exit }' "$ENV_FILE")"
 if [[ -z "$SECRET" ]]; then
   echo "BACKEND_PROXY_SECRET is missing from $ENV_FILE"
   exit 1
@@ -29,6 +30,7 @@ fi
 BACKUP_CONFIG="$(mktemp /tmp/dexbot-backend.nginx.XXXXXX)"
 BACKUP_PROXY="$(mktemp /tmp/dexbot-proxy.nginx.XXXXXX)"
 BACKUP_REAL_IP="$(mktemp /tmp/dexbot-cloudflare.XXXXXX)"
+BACKUP_DEFAULT="$(mktemp /tmp/dexbot-default.nginx.XXXXXX)"
 
 if [[ -e "$SITE_CONFIG" || -L "$SITE_CONFIG" ]]; then
   cp -a "$SITE_CONFIG" "$BACKUP_CONFIG"
@@ -54,6 +56,12 @@ if [[ -e "$ENABLED_SITE" || -L "$ENABLED_SITE" ]]; then
 else
   HAD_ENABLED_SITE=0
 fi
+if [[ -e "$DEFAULT_SITE_CONFIG" || -L "$DEFAULT_SITE_CONFIG" ]]; then
+  cp -a "$DEFAULT_SITE_CONFIG" "$BACKUP_DEFAULT"
+  HAD_DEFAULT_SITE=1
+else
+  HAD_DEFAULT_SITE=0
+fi
 
 restore_previous_config() {
   if [[ "$HAD_SITE_CONFIG" == 1 ]]; then
@@ -77,9 +85,12 @@ restore_previous_config() {
   else
     sudo rm -f "$ENABLED_SITE"
   fi
+  if [[ "$HAD_DEFAULT_SITE" == 1 ]]; then
+    sudo cp -a "$BACKUP_DEFAULT" "$DEFAULT_SITE_CONFIG"
+  fi
 }
 
-trap 'rm -f "$BACKUP_CONFIG" "$BACKUP_PROXY" "$BACKUP_REAL_IP"' EXIT
+trap 'rm -f "$BACKUP_CONFIG" "$BACKUP_PROXY" "$BACKUP_REAL_IP" "$BACKUP_DEFAULT"' EXIT
 
 sudo install -d -m 755 /etc/nginx/sites-available /etc/nginx/sites-enabled /var/cache/nginx/dexbotx
 
@@ -93,11 +104,21 @@ curl -fsSL https://www.cloudflare.com/ips-v6 -o /tmp/cloudflare-v6
 sudo install -m 644 /tmp/dexbot-cloudflare-real-ip.conf "$REAL_IP_CONFIG"
 rm -f /tmp/cloudflare-v4 /tmp/cloudflare-v6 /tmp/dexbot-cloudflare-real-ip.conf
 
-ESCAPED_SECRET="$(printf '%s' "$SECRET" | sed 's/[&|\\]/\\&/g')"
-sed "s|__BACKEND_PROXY_SECRET__|$ESCAPED_SECRET|g" deploy/dexbotx-proxy.conf |
-  sudo tee "$PROXY_CONFIG" >/dev/null
-sudo chown root:root "$PROXY_CONFIG"
-sudo chmod 640 "$PROXY_CONFIG"
+python3 - "$SECRET" deploy/dexbotx-proxy.conf > /tmp/dexbotx-proxy.conf <<'PY'
+import pathlib
+import sys
+
+secret, template_path = sys.argv[1:]
+template = pathlib.Path(template_path).read_text()
+sys.stdout.write(template.replace("__BACKEND_PROXY_SECRET__", secret))
+PY
+sudo install -m 640 -o root -g root /tmp/dexbotx-proxy.conf "$PROXY_CONFIG"
+rm -f /tmp/dexbotx-proxy.conf
+
+if [[ "$HAD_DEFAULT_SITE" == 1 ]]; then
+  sudo sed -i 's/[[:space:]]default_server;/;/' "$DEFAULT_SITE_CONFIG"
+  sudo sed -i 's/server_name[[:space:]]backend\.rima\.com\.np;/server_name _;/g' "$DEFAULT_SITE_CONFIG"
+fi
 
 sudo install -m 644 deploy/backend.nginx.conf "$SITE_CONFIG"
 sudo ln -sfn "$SITE_CONFIG" "$ENABLED_SITE"
