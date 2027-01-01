@@ -41,19 +41,21 @@ Planned or not implemented in the current code:
 ### Runtime and shared tooling
 - TypeScript and Node.js 26.x; npm.
 - Three backend processes: NestJS API, Discord shard/manager bot, and BullMQ worker.
-- Windows/local and Docker/Render deployment paths.
+- Windows/local and Docker deployment paths, plus Ubuntu VPS deployment through GitHub Actions.
 
 ### Backend
 - NestJS 11.1, Express 11-era platform integration, Nest WebSockets.
+- Nest throttling and validation pipes, bounded in-memory response caching.
 - Discord.js 14.27.
 - PostgreSQL via `postgres` 3.4.9 and Drizzle ORM 0.45.4/Drizzle Kit 0.31.11.
 - Redis via `ioredis` 5.8.0.
 - BullMQ 6.3.15.
 - Zod 4.6.7 for environment and message validation.
 - Pino/nestjs-pino for logs, Helmet/compression/cookie-parser, Prometheus `prom-client`, Sentry 11.8.
-- npm overrides `ws` to `^8.22.3` to keep transitive WebSocket dependencies on a patched release.
+- npm overrides `ws` to `^8.23.4` to keep transitive WebSocket dependencies on a patched release.
 - `@napi-rs/canvas` for card rendering and Multer-style upload interception for image uploads.
 - Jest 29, ts-jest, Supertest, ESLint 10, TypeScript 5.9.
+- Autocannon load testing.
 
 ### Frontend
 - Next.js 16.4.6 App Router, React 19.1, React DOM 19.1.
@@ -69,7 +71,8 @@ Planned or not implemented in the current code:
 - Redis stores server-side encrypted sessions, caches, rate-limit counters, pub/sub channels, feature flags/stat counters, and BullMQ jobs. Session reads can use short-lived in-process and dedicated cache Redis layers.
 - `UP_REDIS_URL` configures the optional dedicated cache Redis connection for API, bot shards, and workers, including session read-through caching. `CACHE_REDIS_URL` is its fallback and also configures the API's secondary Redis health check. Without either cache URL, processes use the primary `REDIS_URL` for cache operations without opening another connection.
 - Supabase Storage is optional for private custom card backgrounds.
-- Render is represented by `backend/render.yaml`; Dockerfiles exist for both packages.
+- Dockerfiles exist for both packages; the backend is deployed to Ubuntu VPS with PM2 and GitHub Actions.
+- Ubuntu VPS deployment uses PM2, Nginx, Certbot-managed Let's Encrypt certificates, iptables persistence, swap, and GitHub Actions release rollback.
 - Frontend production output is Next standalone; frontend is designed for Vercel and container hosts.
 - GitHub Actions run backend/frontend CI and security scans on branch pushes and pull requests; scheduled security scans run weekly. Vercel Git-triggered deployments remain restricted to `main`.
 
@@ -117,7 +120,6 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │   ├── package.json                  # Backend dependencies and process/build/test scripts
 │   ├── package-lock.json             # Locked backend dependencies
 │   ├── Dockerfile                    # API/bot/worker/migrate container image
-│   ├── render.yaml                   # Render API, bot, and worker deployment configuration
 │   ├── .env.example                  # Backend environment template
 │   ├── drizzle.config.ts             # Drizzle schema/migration configuration
 │   ├── drizzle/                      # SQL migrations and Drizzle metadata
@@ -133,6 +135,8 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │   │   ├── 0014_auto_role_embed_default.sql # Restore the Auto Roles JSON default with embeds enabled
 │   │   └── meta/                     # Drizzle migration journal and schema snapshots
 │   ├── scripts/register-commands.ts  # Discord slash-command registration
+│   ├── ecosystem.config.cjs          # API/bot/worker PM2 fork-mode configuration
+│   ├── scripts/load-test.js          # Autocannon health and public-route load test
 │   ├── test/api.e2e-spec.ts          # Backend API end-to-end suite
 │   └── src/
 │       ├── app.module.ts             # Root Nest module and global filter/guard/interceptor
@@ -161,7 +165,7 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │       ├── guilds/                   # Guild API, access guard, sync events, invite
 │       │   ├── auto-roles.service.ts # Auto-role settings, cached channel status, role safety, test, activity
 │       │   └── auto-roles.service.spec.ts # Role classification and cache-only GET checks
-│       ├── health/                   # Dependency health/readiness controller
+│   ├── health/                   # Lightweight public process health controller
 │       ├── metrics/                  # Prometheus metrics and HTTP interceptor
 │       ├── queue/                    # BullMQ member-event queue
 │       ├── realtime/                 # Native WebSocket gateway and tickets
@@ -193,8 +197,18 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 │   ├── src/assets/                   # Local images and showcase data
 │   ├── public/                       # Public static assets
 │   └── e2e/, test-results/           # End-to-end files and recorded test artifacts
+├── deploy/
+│   ├── backend.nginx.conf            # Backend VPS Nginx site
+│   ├── dexbotx-proxy.conf            # Shared upstream proxy headers
+│   ├── bootstrap-vps.sh              # Idempotent Ubuntu Node/PM2/swap/firewall setup
+│   └── install-nginx.sh              # Installs Nginx site and proxy secret
+├── LocalTest/
+│   ├── docker-compose.yml            # Local backend/frontend/Nginx/Redis test stack
+│   ├── Dockerfile.nginx              # Local test Nginx image
+│   └── .env.example                  # Local test environment
 └── .github/
     ├── workflows/backend-ci.yml      # Backend lint/type/test/e2e/build and Docker CI
+    ├── workflows/deploy-backend.yml  # VPS validation, release, rollback, and health-check workflow
     ├── workflows/frontend-ci.yml     # Frontend lint/type/test/build CI
     ├── workflows/security.yml        # CodeQL, dependency, audit, Gitleaks, Semgrep checks
     └── skills/
@@ -207,7 +221,7 @@ The bot, API, and worker are separate long-lived processes sharing PostgreSQL an
 ## 5. Backend (NestJS) Details
 
 ### Modules and responsibilities
-- `AppModule`: global imports and `RequestGuard`, `AllExceptionsFilter`, `HttpMetricsInterceptor`.
+- `AppModule`: global imports and `RequestGuard`, `ThrottlerGuard`, validation pipe, `AllExceptionsFilter`, `HttpMetricsInterceptor`.
 - `CoreModule`: global config/logger, PostgreSQL, Redis, rate limiter, settings cache, stats, feature flags.
 - `AuthModule`: Discord OAuth and Redis-backed sessions.
 - `GuildsModule`: guild listing/detail/channels/roles/refresh, SSE guild events, invite, bot-added callback.
@@ -541,7 +555,6 @@ Command handling, rate limit (20 moderation actions per moderator per guild per 
 | `SUPABASE_BUCKET` | Private background bucket | Optional; default | `card-backgrounds` |
 | `SENTRY_DSN` | Optional Sentry DSN | Optional | Sentry HTTPS DSN |
 | `DEXBOTX_PROCESS_ROLE` | Internal process role set by API/bot/shard/worker entry points | Internal | `api|bot|worker|shard0` |
-| `REDIS_PASSWORD` | Render/env example Docker placeholder | Optional; not read directly by backend config | Strong random value |
 | `DEXBOTX_E2E_REDIS_URL` | Optional external Redis URL for API E2E tests; useful with Docker when `redis-server` is not installed locally | Test-only; defaults to spawning local `redis-server` | `redis://127.0.0.1:63799` |
 | `ANALYZE` | Frontend-only bundle analyzer switch | Not backend | `true|false` |
 
@@ -651,7 +664,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
   `docker build -t dexbotx-backend ./backend`
 - Frontend: pass build arg: `docker build --build-arg BACKEND_URL=https://backend.rima.com.np -t dexbotx-frontend ./frontend`
 - `frontend` uses standalone Next output and runtime `BACKEND_URL`.
-- `backend/render.yaml` runs API, bot, and worker as separate Render services and runs migrations as pre-deploy.
+- Backend VPS deployment is defined by `.github/workflows/deploy-backend.yml`, `backend/ecosystem.config.cjs`, and `deploy/`.
 
 ## 11. Conventions & Patterns
 
@@ -722,7 +735,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 ### Adding an environment variable
 1. Add it to `backend/src/core/config.ts` Zod schema and `AppConfig` mapping for backend variables.
-2. Add a safe placeholder/required comment to `backend/.env.example` and update backend README/render setup if deploy behavior changes.
+2. Add the variable name to `backend/.env.example` and update backend deployment documentation if deploy behavior changes.
 3. For frontend variables, read it in `next.config.mjs`, proxy route, or relevant server/browser module; add it to `frontend/.env.example`.
 4. Never expose backend secrets through `NEXT_PUBLIC_*`.
 5. Update this guide’s environment section and changelog.
@@ -735,7 +748,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 - `REDIS_PASSWORD` appears in backend `.env.example`, but application code uses `REDIS_URL` and does not directly read `REDIS_PASSWORD`; its deployment purpose is unclear.
 - The public README says anti-spam/social/AI are product features, but the code currently lacks corresponding complete backend modules/routes. This guide does not infer them as implemented.
 - Custom backgrounds are optional and disabled unless Supabase variables are configured.
-- Production API health can return 503 for an unhealthy dependency, and backend README notes it is unsuitable for Render restart health checks.
+- API health is a lightweight process-only probe; dependency status is monitored separately.
 - `backend/src/bot/commands/moderation.guard.ts` and `moderation.service.ts` enforce additional hierarchy/DM/permission behavior; see source before changing moderation rules.
 - Economy setup, wallets, role safety, REST APIs and slash commands live in `backend/src/economy/` and `backend/src/bot/economy-command.service.ts`; legacy window jobs are drained by `backend/src/economy/economy.queue.ts` and `backend/src/worker/economy-window.processor.ts`. Each robbery is capped at 200 Dex and the configured protection floor cannot be lower than 50 Dex.
 - Test artifacts/directories such as `frontend/test-results/` and `.next` may exist locally and should remain excluded from source tree understanding/build output.
@@ -750,6 +763,7 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 | Date | Change | Files/Sections updated |
 |---|---|---|
+| 2027-01-01 | Removed Render deployment configuration and added Ubuntu VPS deployment through GitHub Actions, PM2, Nginx bootstrap/site configuration, Certbot-compatible certificate paths, iptables persistence, lightweight health checks, Nest throttling/validation, bounded in-memory caching, and a local Docker test stack | Backend deployment files, workflow, health/config/app setup, environment templates, deploy guide |
 | 2026-12-30 | Updated the production backend and WebSocket origins to `backend.rima.com.np` across CI, tests, Docker examples, and project documentation; local development environment settings remain unchanged | `.github/workflows/frontend-ci.yml`; `backend/src/core/config.spec.ts`; `frontend/README.md`; project guide |
 | 2026-12-02 | Replaced the invalid colon in auto-role BullMQ IDs, made message IDs membership-specific, added contextual member-event failure logs, and bounded auto-role job retention | `backend/src/queue/member-events.queue.ts`; `backend/src/queue/member-events.queue.spec.ts`; `backend/src/bot/bot.service.ts`; `backend/test/api.e2e-spec.ts`; Jobs documentation |
 | 2026-12-02 | Hardcoded the production dashboard URL in the `/help` response instead of deriving it from the local backend origin | `backend/src/default/bot.ts`; `backend/src/bot/bot.service.ts`; help command test |
@@ -828,4 +842,4 @@ Use a fresh disposable Redis container for each E2E run. If reusing a test-only 
 
 ## 15. Last updated
 
-2026-12-30
+2027-01-01

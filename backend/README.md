@@ -85,7 +85,7 @@ Then use these production start commands:
 | Discord bot | `npm run start:bot` |
 | Queue worker | `npm run start:worker` |
 
-The public API status endpoint is `GET /dexbotx/health` (also supports `HEAD`). It checks PostgreSQL, Redis, bot and worker heartbeats, and the Discord rate-limit block; unhealthy dependencies produce HTTP 503. It is intentionally not suitable for Render's health check because Render may restart the service when a dependency is down. Leave Render's Health Check Path empty. The API listens on `PORT`, defaulting to `4000`.
+The public API status endpoint is `GET /dexbotx/health` (also supports `HEAD`). It is process-only, lightweight, and returns HTTP 200 while the API process is serving. The API listens on `PORT`, defaulting to `4000`.
 
 ## Development commands
 

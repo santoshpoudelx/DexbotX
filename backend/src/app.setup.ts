@@ -38,7 +38,7 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
       next();
     });
   }
-  app.use(compression());
+  app.use(compression({ level: 6, threshold: 1024 }));
   app.use(cookieParser());
   app.use((_req: Request, res: Response, next: NextFunction) => {
     const startedAt = process.hrtime.bigint();

@@ -1,0 +1,202 @@
+name: deploy-backend
+
+on:
+  push:
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: dexbotx-backend-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --runInBand
+      - run: npm run build
+      - name: Boot the built API and check health
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_ENV=production
+          export PORT=4100
+          export WEB_URL=https://dexbotx.vercel.app
+          export WS_PUBLIC_URL=wss://backend.rima.com.np/ws
+          export TRUST_PROXY=1
+          export DATABASE_URL=postgresql://test:test@127.0.0.1:5432/test
+          export DATABASE_SSL=false
+          export REDIS_URL=redis://127.0.0.1:6379
+          export DISCORD_CLIENT_ID=123456789012345678
+          export DISCORD_CLIENT_SECRET=dummy-client-secret-value
+          export DISCORD_BOT_TOKEN=dummy-bot-token-value-that-is-long-enough
+          export SESSION_ENCRYPTION_KEY=$(printf 'ab%.0s' {1..32})
+          export BACKEND_PROXY_SECRET=dummy-backend-proxy-secret-32-chars
+          node dist/main.js >/tmp/dexbotx-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill -TERM "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:4100/dexbotx/health >/tmp/dexbotx-health.json; then
+              break
+            fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then
+              cat /tmp/dexbotx-api.log
+              exit 1
+            fi
+            sleep 1
+          done
+          test -s /tmp/dexbotx-health.json
+          grep -q '"status":"ok"' /tmp/dexbotx-health.json
+      - name: Package backend release
+        run: tar -czf deploy.tar.gz dist drizzle package.json package-lock.json ecosystem.config.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dexbotx-backend-release
+          path: backend/deploy.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      previous_release: ${{ steps.record_previous.outputs.previous_release }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dexbotx-backend-release
+          path: deploy
+      - name: Install SSH key and known_hosts
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          DEXBOTX_KEY: ${{ secrets.DEXBOTX_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEXBOTX_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEXBOTX_PORT" "$DEXBOTX_IP" >> ~/.ssh/known_hosts
+      - name: Record previous release
+        id: record_previous
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          ROOT_USER: ${{ secrets.ROOT_USER }}
+        run: |
+          set -euo pipefail
+          previous=$(ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
+            'readlink -f /var/www/dexbot-backend/current 2>/dev/null || true')
+          echo "previous_release=$previous" >> "$GITHUB_OUTPUT"
+      - name: Copy release to VPS
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          ROOT_USER: ${{ secrets.ROOT_USER }}
+        run: |
+          set -euo pipefail
+          scp -i ~/.ssh/deploy_key -P "$DEXBOTX_PORT" deploy/deploy.tar.gz \
+            "$ROOT_USER@$DEXBOTX_IP:/tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz"
+      - name: Install and activate release
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          ROOT_USER: ${{ secrets.ROOT_USER }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
+            "APP=/var/www/dexbot-backend; RELEASE=\$APP/releases/${GITHUB_RUN_ID}; \
+             mkdir -p \"\$RELEASE\"; \
+             tar -xzf /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz -C \"\$RELEASE\"; \
+             rm -f /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz; \
+             ln -sfn \$APP/shared/.env.production \$RELEASE/.env.production; \
+             cd \$RELEASE; \
+             npm ci --omit=dev --no-audit --no-fund; \
+             NODE_ENV=production DOTENV_CONFIG_PATH=\$APP/shared/.env.production node -r dotenv/config dist/db/migrate.js; \
+             ln -sfn \$RELEASE \$APP/current; \
+             pm2 startOrReload \$APP/current/ecosystem.config.cjs --update-env; \
+             pm2 save; \
+             find \$APP/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -nr | tail -n +4 | cut -d' ' -f2- | xargs -r rm -rf"
+
+  health:
+    needs: deploy
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install SSH key for rollback
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          DEXBOTX_KEY: ${{ secrets.DEXBOTX_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEXBOTX_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$DEXBOTX_PORT" "$DEXBOTX_IP" >> ~/.ssh/known_hosts
+      - name: Check deployed health endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --max-time 10 \
+              https://backend.rima.com.np/dexbotx/health >/tmp/dexbotx-health.json; then
+              grep -q '"status":"ok"' /tmp/dexbotx-health.json
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Roll back on health failure
+        if: failure()
+        shell: bash
+        env:
+          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
+          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
+          ROOT_USER: ${{ secrets.ROOT_USER }}
+          PREVIOUS_RELEASE: ${{ needs.deploy.outputs.previous_release }}
+        run: |
+          set -euo pipefail
+          test -n "$PREVIOUS_RELEASE"
+          ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
+            "test -d '$PREVIOUS_RELEASE'; ln -sfn '$PREVIOUS_RELEASE' /var/www/dexbot-backend/current; \
+             pm2 startOrReload /var/www/dexbot-backend/current/ecosystem.config.cjs --update-env; pm2 save"

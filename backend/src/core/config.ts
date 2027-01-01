@@ -26,7 +26,7 @@ const envSchema = z.object({
 
   DATABASE_URL: z.string().min(1),
   DATABASE_SSL: boolish.optional(),
-  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
 
   REDIS_URL: z.string().min(1),
   UP_REDIS_URL: z.string().optional().or(z.literal('')).refine(

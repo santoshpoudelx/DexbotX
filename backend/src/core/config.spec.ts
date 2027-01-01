@@ -99,7 +99,7 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...valid, WEB_URL: 'http://dexbotx.vercel.app' } as NodeJS.ProcessEnv)).toThrow(/WEB_URL/);
     expect(() => loadConfig({ ...valid, WEB_URL: 'https://other.example.com' } as NodeJS.ProcessEnv)).toThrow(/WEB_URL/);
     expect(() => loadConfig({ ...valid, WEB_URL: 'http://localhost:3000' } as NodeJS.ProcessEnv)).toThrow(/WEB_URL/);
-    expect(() => loadConfig({ ...valid, WS_PUBLIC_URL: 'ws://dexbotx-zq8g.onrender.com/ws' } as NodeJS.ProcessEnv)).toThrow(/WS_PUBLIC_URL/);
+    expect(() => loadConfig({ ...valid, WS_PUBLIC_URL: 'ws://backend.rima.com.np/ws' } as NodeJS.ProcessEnv)).toThrow(/WS_PUBLIC_URL/);
     expect(() => loadConfig({ ...valid, BACKEND_PROXY_SECRET: '' } as NodeJS.ProcessEnv)).toThrow(/BACKEND_PROXY_SECRET/);
   });
 });
