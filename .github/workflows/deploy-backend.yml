@@ -193,7 +193,7 @@ jobs:
           done
           exit 1
       - name: Roll back on health failure
-        if: failure()
+        if: failure() && needs.deploy.outputs.previous_release != ''
         shell: bash
         env:
           DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
