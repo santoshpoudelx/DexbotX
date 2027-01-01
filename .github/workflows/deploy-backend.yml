@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           previous=$(ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
-            'readlink -f /var/www/dexbot-backend/current 2>/dev/null || true')
+            'if [ -L /var/www/dexbot-backend/current ]; then readlink -f /var/www/dexbot-backend/current; fi')
           echo "previous_release=$previous" >> "$GITHUB_OUTPUT"
       - name: Copy release to VPS
         shell: bash
@@ -142,18 +142,24 @@ jobs:
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
-            "APP=/var/www/dexbot-backend; RELEASE=\$APP/releases/${GITHUB_RUN_ID}; \
-             mkdir -p \"\$RELEASE\"; \
-             tar -xzf /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz -C \"\$RELEASE\"; \
+            "set -euo pipefail; \
+             APP=/var/www/dexbot-backend; \
+             RELEASE=\$APP/releases/${GITHUB_RUN_ID}; \
+             sudo install -d -o ubuntu -g ubuntu -m 755 \$APP \$APP/releases \$APP/shared \$APP/logs; \
+             sudo install -d -o ubuntu -g ubuntu -m 755 \$RELEASE; \
+             sudo tar --no-same-owner -xzf /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz -C \$RELEASE; \
+             sudo chown -R ubuntu:ubuntu \$RELEASE; \
              rm -f /tmp/dexbotx-backend-${GITHUB_RUN_ID}.tar.gz; \
              ln -sfn \$APP/shared/.env.production \$RELEASE/.env.production; \
              cd \$RELEASE; \
              npm ci --omit=dev --no-audit --no-fund; \
              NODE_ENV=production DOTENV_CONFIG_PATH=\$APP/shared/.env.production node -r dotenv/config dist/db/migrate.js; \
-             ln -sfn \$RELEASE \$APP/current; \
+             sudo rm -f \$APP/current; \
+             sudo ln -s \$RELEASE \$APP/current; \
+             sudo chown -h ubuntu:ubuntu \$APP/current; \
              pm2 startOrReload \$APP/current/ecosystem.config.cjs --update-env; \
              pm2 save; \
-             find \$APP/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -nr | tail -n +4 | cut -d' ' -f2- | xargs -r rm -rf"
+             find \$APP/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -nr | tail -n +4 | cut -d' ' -f2- | xargs -r sudo rm -rf"
 
   health:
     needs: deploy
@@ -198,5 +204,8 @@ jobs:
           set -euo pipefail
           test -n "$PREVIOUS_RELEASE"
           ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
-            "test -d '$PREVIOUS_RELEASE'; ln -sfn '$PREVIOUS_RELEASE' /var/www/dexbot-backend/current; \
+            "set -euo pipefail; test -d '$PREVIOUS_RELEASE'; \
+             sudo rm -f /var/www/dexbot-backend/current; \
+             sudo ln -s '$PREVIOUS_RELEASE' /var/www/dexbot-backend/current; \
+             sudo chown -h ubuntu:ubuntu /var/www/dexbot-backend/current; \
              pm2 startOrReload /var/www/dexbot-backend/current/ecosystem.config.cjs --update-env; pm2 save"
