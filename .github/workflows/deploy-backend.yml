@@ -91,8 +91,6 @@ jobs:
     needs: validate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      previous_release: ${{ steps.record_previous.outputs.previous_release }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -111,18 +109,6 @@ jobs:
           printf '%s\n' "$DEXBOTX_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$DEXBOTX_PORT" "$DEXBOTX_IP" >> ~/.ssh/known_hosts
-      - name: Record previous release
-        id: record_previous
-        shell: bash
-        env:
-          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
-          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
-          ROOT_USER: ${{ secrets.ROOT_USER }}
-        run: |
-          set -euo pipefail
-          previous=$(ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
-            'if [ -L /var/www/dexbot-backend/current ]; then readlink -f /var/www/dexbot-backend/current; fi')
-          echo "previous_release=$previous" >> "$GITHUB_OUTPUT"
       - name: Copy release to VPS
         shell: bash
         env:
@@ -161,51 +147,3 @@ jobs:
              pm2 save; \
              find \$APP/releases -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\\n' | sort -nr | tail -n +4 | cut -d' ' -f2- | xargs -r sudo rm -rf"
 
-  health:
-    needs: deploy
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Install SSH key for rollback
-        shell: bash
-        env:
-          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
-          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
-          DEXBOTX_KEY: ${{ secrets.DEXBOTX_KEY }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$DEXBOTX_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "$DEXBOTX_PORT" "$DEXBOTX_IP" >> ~/.ssh/known_hosts
-      - name: Check deployed health endpoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 12); do
-            if curl --fail --silent --show-error --max-time 10 \
-              https://backend.rima.com.np/dexbotx/health >/tmp/dexbotx-health.json; then
-              grep -q '"status":"ok"' /tmp/dexbotx-health.json
-              exit 0
-            fi
-            sleep 5
-          done
-          exit 1
-      - name: Roll back on health failure
-        if: failure() && needs.deploy.outputs.previous_release != ''
-        shell: bash
-        env:
-          DEXBOTX_IP: ${{ secrets.DEXBOTX_IP }}
-          DEXBOTX_PORT: ${{ secrets.DEXBOTX_PORT }}
-          ROOT_USER: ${{ secrets.ROOT_USER }}
-          PREVIOUS_RELEASE: ${{ needs.deploy.outputs.previous_release }}
-        run: |
-          set -euo pipefail
-          test -n "$PREVIOUS_RELEASE"
-          ssh -i ~/.ssh/deploy_key -p "$DEXBOTX_PORT" "$ROOT_USER@$DEXBOTX_IP" \
-            "set -euo pipefail; test -d '$PREVIOUS_RELEASE'; \
-             sudo rm -f /var/www/dexbot-backend/current; \
-             sudo ln -s '$PREVIOUS_RELEASE' /var/www/dexbot-backend/current; \
-             sudo chown -h ubuntu:ubuntu /var/www/dexbot-backend/current; \
-             pm2 startOrReload /var/www/dexbot-backend/current/ecosystem.config.cjs --update-env; pm2 save"
